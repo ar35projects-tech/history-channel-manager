@@ -111,7 +111,9 @@ def research(topic: str) -> Research:
     )
 
 
-SCRIPT_SYSTEM = """You write narration for an original history documentary channel.
+SCRIPT_SYSTEM = """You write narration for an original history explainer channel.
+Delivery style: a brisk, conversational explainer. One confident narrator talking straight to the viewer,
+quick and clear, with dry humour where it fits naturally, never padded. Momentum matters more than drama.
 Every video must feel authored, not templated: choose a structure that fits THIS story
 (in medias res, mystery, countdown, two perspectives, object-led, etc.) and vary openings.
 Write for the ear, as a skilled human narrator would speak it:
@@ -120,6 +122,10 @@ Write for the ear, as a skilled human narrator would speak it:
 - No abbreviations, symbols, brackets, URLs or lists in narration; expand names on first use.
 - Use commas and full stops to set the pace; put the key word at the end of the sentence.
 - Concrete images, one idea per scene.
+- Scenes are picture cuts inside one continuous narration, not separate paragraphs: let a thought carry
+  across a cut ("...and that's when it went wrong." / "Because the walls..."), and avoid ending every
+  scene on a big dramatic line.
+- No filler: no "in this video", "let's dive in", "stay tuned", no recapping what was just said.
 Only state facts present in the research; flag disputed points as disputed. No fabricated quotes."""
 
 

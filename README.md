@@ -114,7 +114,9 @@ Apache 2.0 license allows monetized videos. Pick a voice in `.env`:
 | `bm_george`, `bm_fable` | British male, classic documentary feel |
 | `bf_emma` | British female |
 
-`KOKORO_SPEED` (default 0.95) sets the pace and `scene_pause_s` in `channel.yaml` the breath between scenes.
+`KOKORO_SPEED` (default 1.1, a brisk explainer pace) sets the speed. Dead air from the voice engine is trimmed,
+long pauses inside a scene are shortened, and scenes are joined with a short breath (`scene_gap_s`, 0.15 s) or a
+slightly longer beat before a new chapter (`chapter_gap_s`). Each picture is cut to its narration, so they stay in sync.
 Listen to one scene quickly with `hcm voice "<topic>"` and open `projects/<slug>/audio/long_000.mp3`.
 For an even more lifelike or cloned voice, ElevenLabs is the paid upgrade.
 

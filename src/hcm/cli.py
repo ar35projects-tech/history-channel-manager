@@ -13,7 +13,7 @@ from . import render as rnd
 from .config import ROOT, channel, env
 from .models import ImageAsset, PublishResult, Research, Scene, Script, Stage
 from .project import Project
-from .voice import add_pause, provider
+from .voice import finish_scene, provider
 
 app = typer.Typer(help="History Channel Manager", no_args_is_help=True)
 
@@ -125,14 +125,20 @@ def images(topic: str):
     for set_name, scenes in _scene_sets(s).items():
         for sc in scenes:
             key = f"{set_name}:{sc.index}"
-            asset = img.pick_for_scene(sc, key, p.path / "images", used)
+            fallbacks = [sc.visual_brief, f"{p.topic} {sc.on_screen_text or ''}".strip(), p.topic]
+            asset = img.pick_for_scene(sc, key, p.path / "images", used, fallback_queries=fallbacks)
             if asset:
                 chosen.append(asset)
                 typer.echo(f"{key}: {asset.title} ({asset.license}, score {asset.score})")
             else:
                 missing.append(key)
-                typer.echo(f"{key}: no suitable licensed image, a title card will be used")
+                typer.echo(f"{key}: no licensed image found; a neighbouring scene's picture will be reused")
     p.save("images.json", chosen)
+    total = len(chosen) + len(missing)
+    typer.echo(f"Pictures found for {len(chosen)} of {total} scenes.")
+    if not chosen:
+        typer.echo("No pictures at all: this usually means the image sites couldn't be reached. "
+                   "Check your internet connection or firewall, then run `hcm images` again.")
     (p.path / "credits.txt").write_text(img.credits_text(chosen), encoding="utf-8")
     p.set_stage(Stage.IMAGES_SELECTED, f"{len(chosen)} images, {len(missing)} missing")
 
@@ -143,13 +149,18 @@ def voice(topic: str):
     p = Project.load(topic)
     s = p.read("script.json", Script)
     tts = provider()
-    pause = float(channel().get("scene_pause_s", 0.5))
+    ch = channel()
+    gap = float(ch.get("scene_gap_s", 0.15))
+    chapter_gap = float(ch.get("chapter_gap_s", 0.45))
+    chapter_starts = {c.first_scene_index for c in s.chapters if c.first_scene_index > 0}
     total = 0.0
     for set_name, scenes in _scene_sets(s).items():
         for sc in scenes:
             out = p.path / "audio" / f"{set_name}_{sc.index:03}.mp3"
             tts.synthesize(sc.narration, out)
-            sc.duration_s = add_pause(out, pause)  # breath between scenes, baked into the audio
+            # a slightly longer beat before a new chapter, a short breath everywhere else
+            next_is_chapter = set_name == "long" and (sc.index + 1) in chapter_starts
+            sc.duration_s = finish_scene(out, chapter_gap if next_is_chapter else gap)
             total += sc.duration_s if set_name == "long" else 0
     p.save("script.json", s)
     p.set_stage(Stage.VOICED, f"long form {total / 60:.1f} min, voice={type(tts).__name__}")
@@ -169,15 +180,21 @@ def _title_card(text: str, size: tuple[int, int], out: Path) -> Path:
 def _shots(p: Project, s: Script, set_name: str, size: tuple[int, int]) -> list[rnd.Shot]:
     assets = {a.scene_key: a for a in p.read_list("images.json", ImageAsset)} \
         if (p.path / "images.json").exists() else {}
+    scenes = _scene_sets(s)[set_name]
+    own = [Path(a.local_path) for k, a in assets.items() if k.startswith(f"{set_name}:") and Path(a.local_path).exists()]
+    pool = own or [Path(a.local_path) for a in assets.values() if Path(a.local_path).exists()]
     shots, last_image = [], None
-    for sc in _scene_sets(s)[set_name]:
+    for sc in scenes:
         a = assets.get(f"{set_name}:{sc.index}")
-        if a:
+        if a and Path(a.local_path).exists():
             image = last_image = Path(a.local_path)
         elif last_image is not None:
-            image = last_image  # hold the previous real image rather than flash a card
+            image = last_image  # hold the previous picture
+        elif pool:
+            image = last_image = pool[0]  # opening scene without its own picture: use the first one found
         else:
-            card_text = sc.on_screen_text or (s.title_options[0] if sc.index == 0 else "")
+            # no pictures at all: a readable card, never an empty frame
+            card_text = sc.on_screen_text or (s.title_options[0] if sc.index == 0 else sc.visual_brief)
             image = _title_card(card_text, size, p.path / "work" / f"card_{set_name}_{sc.index}.png")
         shots.append(rnd.Shot(image=image, audio=p.path / "audio" / f"{set_name}_{sc.index:03}.mp3",
                               duration=sc.duration_s or 4.0, caption=sc.narration))
