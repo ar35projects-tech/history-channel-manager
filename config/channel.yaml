@@ -1,0 +1,22 @@
+# Channel style bible. Shapes tone, never a fill-in template.
+channel_name: "Untold Ages"          # change me
+audience: "Curious adults 18-45 who like narrative history"
+narrator_persona: >
+  Warm, confident storyteller. Plain English, vivid but never sensational.
+  Says clearly when historians disagree or evidence is thin.
+long_form:
+  target_minutes: 10
+  words_per_minute: 150
+reels:
+  count: 2
+  target_seconds: 45
+avoid:
+  - fabricated quotes
+  - present-day political commentary
+  - gore or shock imagery
+image_licenses_allowed: ["public domain", "pd", "cc0", "cc by", "cc by-sa"]
+music:
+  dir: assets/music            # only tracks licensed for monetized use
+  volume_db: -22
+captions: true
+require_review: true           # keep true: needed for monetization quality
