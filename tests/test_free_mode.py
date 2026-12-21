@@ -1,0 +1,122 @@
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from PIL import Image
+
+from hcm import images
+from hcm.models import ImageAsset, Research, Scene, Script
+
+SAMPLES = Path(__file__).parents[1] / "src" / "hcm" / "samples"
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    import hcm.config, hcm.project, hcm.queue
+    for mod in (hcm.config, hcm.project, hcm.queue):
+        monkeypatch.setattr(mod, "PROJECTS_DIR", tmp_path / "projects")
+    monkeypatch.setenv("HCM_LLM", "off")
+
+
+def test_samples_validate():
+    Research.model_validate_json((SAMPLES / "gutenberg.research.json").read_text())
+    s = Script.model_validate_json((SAMPLES / "gutenberg.script.json").read_text())
+    assert s.scenes and s.reels
+
+
+def test_queue_order_and_status():
+    from hcm import queue
+    assert queue.add("Low topic")
+    assert queue.add("Urgent topic", priority=5)
+    assert not queue.add("Low topic")  # duplicate
+    assert queue.next_queued()["topic"] == "Urgent topic"
+    queue.set_status("Urgent topic", "rendered", "awaiting review")
+    assert queue.next_queued()["topic"] == "Low topic"
+    assert [r["status"] for r in queue.items("rendered")] == ["rendered"]
+
+
+def test_heuristic_rank_prefers_matching_title():
+    scene = Scene(index=0, narration="n", visual_brief="Gutenberg Bible page", image_queries=["Gutenberg Bible"])
+    a = ImageAsset(scene_key="", title="Cat on a sofa.jpg", page_url="", file_url="a", license="CC0", author="x", attribution="")
+    b = ImageAsset(scene_key="", title="Gutenberg Bible, Lenox Copy.jpg", page_url="", file_url="b",
+                   license="Public domain", author="x", attribution="")
+    assert images.heuristic_rank(scene, [a, b]).file_url == "b"
+    assert images.heuristic_rank(scene, [a]) is None
+
+
+def test_openverse_parsing(monkeypatch):
+    payload = {"results": [
+        {"title": "Map of Mainz", "url": "https://x/1.jpg", "foreign_landing_url": "https://src/1", "creator": "A",
+         "license": "by-sa", "license_version": "4.0", "width": 2000, "height": 1500, "source": "flickr",
+         "thumbnail": "https://x/1t.jpg"},
+        {"title": "Tiny", "url": "https://x/2.jpg", "license": "cc0", "width": 300},
+        {"title": "NC", "url": "https://x/3.jpg", "license": "by-nc", "width": 3000},
+    ]}
+    monkeypatch.setattr(images.httpx, "get", lambda *a, **k: httpx.Response(200, json=payload, request=httpx.Request("GET", "https://x")))
+    found = images.search_openverse("mainz")
+    assert [f.title for f in found] == ["Map of Mainz"]
+    assert found[0].license == "CC BY-SA 4.0" and "flickr" in found[0].attribution
+
+
+def test_thumbnail(tmp_path):
+    from hcm.thumbnail import SIZE, make_thumbnail
+    src = tmp_path / "bg.jpg"
+    Image.new("RGB", (1600, 900), (150, 120, 90)).save(src)
+    out = make_thumbnail(src, "The lawsuit that cost Gutenberg his press", tmp_path / "t.jpg")
+    assert Image.open(out).size == SIZE
+    assert make_thumbnail(None, "No image", tmp_path / "t2.jpg").exists()
+
+
+def test_manual_prompt_and_import(tmp_path):
+    from typer.testing import CliRunner
+    from hcm.cli import app
+    from hcm.llm import manual_prompt
+    text = manual_prompt("research", "Gutenberg")
+    assert "JSON Schema" in text and '"facts"' in text
+    runner = CliRunner()
+    r = runner.invoke(app, ["import", "Gutenberg", "research", str(SAMPLES / "gutenberg.research.json")])
+    assert r.exit_code == 0, r.output
+    r = runner.invoke(app, ["prompt", "Gutenberg", "script"])
+    assert r.exit_code == 0 and "Reply with ONLY a JSON object" in r.output
+    fenced = tmp_path / "s.json"
+    fenced.write_text("```json\n" + (SAMPLES / "gutenberg.script.json").read_text() + "\n```")
+    r = runner.invoke(app, ["import", "Gutenberg", "script", str(fenced)])
+    assert r.exit_code == 0, r.output
+
+
+def test_research_without_llm_explains_free_path():
+    from typer.testing import CliRunner
+    from hcm.cli import app
+    r = CliRunner().invoke(app, ["research", "Anything"])
+    assert r.exit_code == 2 and "hcm prompt" in r.output
+
+
+def test_tts_provider_selection(monkeypatch):
+    from hcm import voice
+    monkeypatch.setenv("HCM_TTS", "silent")
+    assert isinstance(voice.provider(), voice.SilentTTS)
+    monkeypatch.delenv("HCM_TTS")
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    monkeypatch.setattr(voice, "_piper_installed", lambda: False)
+    assert isinstance(voice.provider(), voice.SilentTTS)
+
+
+def test_publish_dry_run_uses_hosting(monkeypatch):
+    from typer.testing import CliRunner
+    from hcm.cli import app
+    from hcm.models import Stage
+    from hcm.project import Project
+    for k, v in {"MEDIA_S3_ENDPOINT": "https://acc.r2.cloudflarestorage.com", "MEDIA_S3_BUCKET": "b",
+                 "MEDIA_S3_KEY_ID": "k", "MEDIA_S3_SECRET": "s",
+                 "PUBLIC_MEDIA_BASE_URL": "https://pub-x.r2.dev"}.items():
+        monkeypatch.setenv(k, v)
+    runner = CliRunner()
+    assert runner.invoke(app, ["import", "Gutenberg", "script", str(SAMPLES / "gutenberg.script.json")]).exit_code == 0
+    p = Project.load("Gutenberg")
+    p.set_stage(Stage.APPROVED)
+    r = runner.invoke(app, ["publish", "Gutenberg"])
+    assert r.exit_code == 0, r.output
+    assert "would upload reel0.mp4 -> https://pub-x.r2.dev/gutenberg/reel0.mp4" in r.output
+    results = json.loads((p.path / "publish.json").read_text())
+    assert {x["platform"] for x in results} == {"youtube", "instagram"}

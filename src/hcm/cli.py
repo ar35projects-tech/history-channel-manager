@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import textwrap
 from pathlib import Path
 
 import typer
@@ -24,6 +25,62 @@ def _scene_sets(script: Script) -> dict[str, list[Scene]]:
     return sets
 
 
+def _no_llm(topic: str, stage: str) -> None:
+    typer.echo(
+        f"No Claude API credentials found, so {stage} runs in free mode:\n"
+        f"  1. hcm prompt \"{topic}\" {stage} > {stage}_prompt.txt\n"
+        f"  2. Paste it into Claude Code or claude.ai (your subscription) and save the JSON reply as {stage}.json\n"
+        f"  3. hcm import \"{topic}\" {stage} {stage}.json\n"
+        "Or run `hcm demo` to try the whole pipeline with a bundled sample script."
+    )
+    raise typer.Exit(2)
+
+
+@app.command()
+def prompt(topic: str, stage: str = typer.Argument(..., help="research or script")):
+    """Print a ready-to-paste prompt for the free path (Claude Code / claude.ai)."""
+    from .llm import manual_prompt
+    research_obj = None
+    if stage == "script":
+        research_obj = Project.load(topic).read("research.json", Research)
+    else:
+        Project.create(topic)
+    typer.echo(manual_prompt(stage, topic, research_obj))
+
+
+@app.command("import")
+def import_(topic: str, stage: str = typer.Argument(..., help="research or script"), file: Path = typer.Argument(...)):
+    """Validate and load JSON produced by the free path."""
+    text = file.read_text(encoding="utf-8").strip()
+    if text.startswith("```"):  # tolerate a fenced reply
+        text = text.split("\n", 1)[1].rsplit("```", 1)[0]
+    p = Project.create(topic)
+    if stage == "research":
+        p.save("research.json", Research.model_validate_json(text))
+        p.set_stage(Stage.RESEARCHED, "imported")
+    elif stage == "script":
+        s = Script.model_validate_json(text)
+        p.save("script.json", s)
+        p.set_stage(Stage.SCRIPTED, "imported")
+    else:
+        raise typer.BadParameter("stage must be research or script")
+    typer.echo(f"Imported {stage} for {p.topic}")
+
+
+@app.command()
+def demo(skip_images: bool = typer.Option(False, help="Use title cards instead of downloading images")):
+    """Full free run on a bundled sample (Gutenberg's printing press)."""
+    samples = Path(__file__).parent / "samples"
+    topic = "Gutenberg's printing press"
+    import_(topic, "research", samples / "gutenberg.research.json")
+    import_(topic, "script", samples / "gutenberg.script.json")
+    if not skip_images:
+        images(topic)
+    voice(topic)
+    render(topic, only="", check=False)
+    typer.echo(f"Demo rendered to {Project.load(topic).path / 'renders'}")
+
+
 @app.command()
 def new(topic: str):
     """Create a project folder for a topic."""
@@ -34,8 +91,10 @@ def new(topic: str):
 @app.command()
 def research(topic: str):
     """Web research with sources -> research.json"""
-    from .llm import research as do_research
+    from .llm import llm_available, research as do_research
     p = Project.create(topic)
+    if not llm_available():
+        _no_llm(topic, "research")
     r = do_research(p.topic)
     p.save("research.json", r)
     p.set_stage(Stage.RESEARCHED, f"{len(r.facts)} facts, {len(r.sources)} sources")
@@ -45,8 +104,10 @@ def research(topic: str):
 @app.command()
 def script(topic: str):
     """Narration, scenes, reels and metadata -> script.json"""
-    from .llm import write_script
+    from .llm import llm_available, write_script
     p = Project.load(topic)
+    if not llm_available():
+        _no_llm(topic, "script")
     s = write_script(p.read("research.json", Research))
     p.save("script.json", s)
     p.set_stage(Stage.SCRIPTED, f"{len(s.scenes)} scenes, {len(s.reels)} reels")
@@ -96,8 +157,8 @@ def voice(topic: str):
 def _title_card(text: str, size: tuple[int, int], out: Path) -> Path:
     im = Image.new("RGB", (size[0] * 2, size[1] * 2), (18, 16, 14))
     d = ImageDraw.Draw(im)
-    font = ImageFont.load_default(size=int(size[1] * 0.06))
-    d.multiline_text((im.width // 2, im.height // 2), text[:80], font=font, fill=(235, 225, 205),
+    font = ImageFont.load_default(size=int(min(size) * 0.09))
+    d.multiline_text((im.width // 2, im.height // 2), textwrap.fill(text[:80], 22), font=font, fill=(235, 225, 205),
                      anchor="mm", align="center")
     im.save(out)
     return out
@@ -109,11 +170,13 @@ def _shots(p: Project, s: Script, set_name: str, size: tuple[int, int]) -> list[
     shots, last_image = [], None
     for sc in _scene_sets(s)[set_name]:
         a = assets.get(f"{set_name}:{sc.index}")
-        image = Path(a.local_path) if a else last_image
-        if image is None:
-            image = _title_card(sc.on_screen_text or s.title_options[0],
-                                size, p.path / "work" / f"card_{set_name}_{sc.index}.png")
-        last_image = image
+        if a:
+            image = last_image = Path(a.local_path)
+        elif last_image is not None:
+            image = last_image  # hold the previous real image rather than flash a card
+        else:
+            card_text = sc.on_screen_text or (s.title_options[0] if sc.index == 0 else "")
+            image = _title_card(card_text, size, p.path / "work" / f"card_{set_name}_{sc.index}.png")
         shots.append(rnd.Shot(image=image, audio=p.path / "audio" / f"{set_name}_{sc.index:03}.mp3",
                               duration=sc.duration_s or 4.0, caption=sc.narration))
     return shots
@@ -138,10 +201,84 @@ def render(topic: str, only: str = typer.Option("", help="long, reel0, reel1 ...
                 typer.echo(f"still: {out}")
             continue
         out = rnd.render(shots, size, p.path / "renders" / f"{set_name}.mp4", p.path / "work" / set_name,
-                         music=music, music_db=ch["music"]["volume_db"], captions=ch["captions"])
+                         music=music, music_db=ch["music"]["volume_db"], captions=ch["captions"],
+                         crossfade=float(ch.get("crossfade_s", 0.6)))
         typer.echo(f"rendered {out}")
+        if set_name == "long":
+            thumbnail(topic, title=0, text="")
     if not check:
         p.set_stage(Stage.RENDERED)
+
+
+@app.command()
+def thumbnail(topic: str, title: int = 0, text: str = typer.Option("", help="Override the thumbnail text")):
+    """1280x720 thumbnail from the best-scored image -> renders/thumbnail.jpg"""
+    from .thumbnail import make_thumbnail
+    p = Project.load(topic)
+    s = p.read("script.json", Script)
+    assets = p.read_list("images.json", ImageAsset) if (p.path / "images.json").exists() else []
+    long_assets = sorted((a for a in assets if a.scene_key.startswith("long:")), key=lambda a: -a.score)
+    image = Path(long_assets[0].local_path) if long_assets else None
+    out = make_thumbnail(image, text or s.title_options[title], p.path / "renders" / "thumbnail.jpg")
+    typer.echo(f"thumbnail: {out}")
+
+
+queue_app = typer.Typer(help="Topic backlog")
+app.add_typer(queue_app, name="queue")
+
+
+@queue_app.command("add")
+def queue_add(topics: list[str], priority: int = 0):
+    """Add one or more topics."""
+    from . import queue as q
+    for t in topics:
+        typer.echo(("queued: " if q.add(t, priority) else "already queued: ") + t)
+
+
+@queue_app.command("import")
+def queue_import(file: Path, priority: int = 0):
+    """Add topics from a text file, one per line (# for comments)."""
+    from . import queue as q
+    lines = [l.strip() for l in file.read_text(encoding="utf-8").splitlines()]
+    added = sum(q.add(l, priority) for l in lines if l and not l.startswith("#"))
+    typer.echo(f"{added} topics added")
+
+
+@queue_app.command("list")
+def queue_list(status: str = typer.Option(None, help="Filter by status")):
+    from . import queue as q
+    for r in q.items(status):
+        typer.echo(f"{r['id']:>4}  {r['status']:<12} p{r['priority']:<3} {r['topic']}" + (f"  ({r['note']})" if r["note"] else ""))
+
+
+@queue_app.command("remove")
+def queue_remove(topic_id: int):
+    from . import queue as q
+    typer.echo("removed" if q.remove(topic_id) else "no such id")
+
+
+@app.command("next")
+def next_topic():
+    """Take the top queued topic and run it up to render (then it waits for your review).
+
+    Schedule this daily with cron (macOS/Linux) or Task Scheduler (Windows); see README.
+    """
+    from . import queue as q
+    row = q.next_queued()
+    if row is None:
+        typer.echo("Queue is empty. Add topics with `hcm queue add`.")
+        return
+    topic = row["topic"]
+    q.set_status(topic, "in_progress")
+    try:
+        run(topic)
+    except typer.Exit as e:
+        q.set_status(topic, "queued", "waiting for research/script import (free mode)")
+        raise e
+    except Exception as e:  # keep the queue moving; the error is recorded
+        q.set_status(topic, "failed", f"{type(e).__name__}: {e}")
+        raise
+    q.set_status(topic, "rendered", "awaiting review")
 
 
 @app.command()
@@ -156,6 +293,8 @@ def review(topic: str, approve: bool = typer.Option(False, "--approve")):
         if not p.at_least(Stage.RENDERED):
             raise typer.BadParameter("Render first.")
         p.set_stage(Stage.APPROVED, "approved by owner")
+        from . import queue as q
+        q.set_status(p.topic, "approved")
         typer.echo("Approved.")
 
 
@@ -182,29 +321,41 @@ def publish(topic: str, title: int = 0, publish_at: str = typer.Option(None, hel
     results.append(youtube.upload(renders / "long.mp4", s.title_options[title], _description(p, s), s.tags,
                                   thumbnail=renders / "thumbnail.jpg", publish_at=publish_at,
                                   synthetic_media=synthetic_media, dry_run=not live))
+    from .publish import hosting
     base = env("PUBLIC_MEDIA_BASE_URL")
     for i, reel in enumerate(s.reels):
         file = renders / f"reel{i}.mp4"
         caption = f"{reel.caption}\n\n" + " ".join(f"#{h.lstrip('#')}" for h in reel.hashtags)
         results.append(youtube.upload(file, f"{reel.hook[:90]} #shorts", caption, s.tags,
                                       synthetic_media=synthetic_media, dry_run=not live))
-        if base:
-            results.append(instagram.publish_reel(f"{base.rstrip('/')}/{p.path.name}/reel{i}.mp4", caption,
-                                                  dry_run=not live))
+        key = f"{p.path.name}/reel{i}.mp4"
+        if hosting.configured():
+            url = hosting.upload(file, key, dry_run=not live)
+            typer.echo(f"{'uploaded' if live else 'would upload'} {file.name} -> {url}")
+        elif base:
+            url = f"{base.rstrip('/')}/{key}"
+            typer.echo(f"Using {url}; upload the file there yourself (no MEDIA_S3_* settings).")
         else:
-            typer.echo("PUBLIC_MEDIA_BASE_URL not set: skipping Instagram (it needs a public video URL).")
+            typer.echo("No public hosting set up: skipping Instagram (it needs a public video URL). See README.")
+            continue
+        results.append(instagram.publish_reel(url, caption, dry_run=not live))
     p.save("publish.json", results)
     for r in results:
         typer.echo(f"{r.platform}: {r.status} {r.url}")
     if live:
         p.set_stage(Stage.PUBLISHED)
+        from . import queue as q
+        q.set_status(p.topic, "published")
 
 
 @app.command()
 def run(topic: str):
-    """Research -> script -> images -> voice -> render, then stop for review."""
-    research(topic)
-    script(topic)
+    """Research -> script -> images -> voice -> render, then stop for review. Finished stages are kept."""
+    p = Project.create(topic)
+    if not p.at_least(Stage.RESEARCHED):
+        research(topic)
+    if not p.at_least(Stage.SCRIPTED):
+        script(topic)
     images(topic)
     voice(topic)
     render(topic, only="", check=False)
@@ -216,7 +367,7 @@ def status():
     """List projects and their stage."""
     from .config import PROJECTS_DIR
     for meta in sorted(PROJECTS_DIR.glob("*/project.json")):
-        m = json.loads(meta.read_text())
+        m = json.loads(meta.read_text(encoding="utf-8"))
         typer.echo(f"{m['stage']:<16} {m['topic']}")
 
 

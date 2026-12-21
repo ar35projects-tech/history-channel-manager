@@ -67,6 +67,70 @@ def search_commons(query: str, limit: int = 12) -> list[ImageAsset]:
     return out
 
 
+OPENVERSE_API = "https://api.openverse.org/v1/images/"
+_OV_LICENSES = {"pdm": "Public domain", "cc0": "CC0", "by": "CC BY", "by-sa": "CC BY-SA"}
+
+
+def search_openverse(query: str, limit: int = 12) -> list[ImageAsset]:
+    """Openverse: free, no key needed (anonymous rate limits apply). Filtered to reusable licenses."""
+    params = {"q": query, "license": ",".join(_OV_LICENSES), "page_size": limit, "mature": "false"}
+    r = httpx.get(OPENVERSE_API, params=params, headers=_headers(), timeout=30)
+    r.raise_for_status()
+    out: list[ImageAsset] = []
+    for item in r.json().get("results", []):
+        if (item.get("width") or 0) < MIN_WIDTH:
+            continue
+        code = (item.get("license") or "").lower()
+        if code not in _OV_LICENSES:
+            continue
+        lic = f"{_OV_LICENSES[code]} {item.get('license_version') or ''}".strip()
+        author = item.get("creator") or "Unknown author"
+        title = item.get("title") or "Untitled"
+        landing = item.get("foreign_landing_url") or ""
+        out.append(ImageAsset(
+            scene_key="", title=title, page_url=landing, file_url=item["url"], license=lic, author=author,
+            attribution=f'"{title}" by {author}, {lic}, via {item.get("source", "Openverse")} ({landing})',
+            reason=item.get("thumbnail") or item["url"],
+        ))
+    return out
+
+
+def search_all(query: str) -> list[ImageAsset]:
+    """Commons first (best for history), Openverse second. A failing source is skipped."""
+    found: list[ImageAsset] = []
+    for search in (search_commons, search_openverse):
+        try:
+            found += search(query)
+        except httpx.HTTPError as e:
+            print(f"  image search {search.__name__} failed for {query!r}: {e}")
+    return found
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+_STOP = {"the", "a", "an", "of", "and", "in", "on", "at", "to", "with", "by", "for", "from", "file", "jpg", "png", "jpeg"}
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower()) if w not in _STOP and len(w) > 2}
+
+
+def heuristic_rank(scene: Scene, candidates: list[ImageAsset]) -> ImageAsset | None:
+    """Free ranking without an LLM: title keyword overlap with the scene, plus a public-domain bonus."""
+    wanted = _words(" ".join(scene.image_queries) + " " + scene.visual_brief)
+    best, best_score = None, 0.0
+    for c in candidates:
+        overlap = len(wanted & _words(c.title))
+        score = overlap * 2 + (1 if c.license.lower().startswith(("public domain", "pd", "cc0")) else 0)
+        if score > best_score:
+            best, best_score = c, score
+    if best is None or best_score < 2:
+        return None
+    chosen = best.model_copy()
+    chosen.score = min(10.0, best_score)
+    chosen.reason = "keyword match (free mode, no vision ranking)"
+    return chosen
+
+
 class _Pick(BaseModel):
     candidate_number: int
     score: float
@@ -135,14 +199,15 @@ def download(asset: ImageAsset, folder: Path) -> ImageAsset:
 def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str]) -> ImageAsset | None:
     seen: dict[str, ImageAsset] = {}
     for q in scene.image_queries:
-        for c in search_commons(q):
+        for c in search_all(q):
             if c.file_url not in used:
                 seen.setdefault(c.file_url, c)
         if len(seen) >= 8:
             break
     if not seen:
         return None
-    best = rank(scene, list(seen.values()))
+    from .llm import llm_available
+    best = rank(scene, list(seen.values())) if llm_available() else heuristic_rank(scene, list(seen.values()))
     if best is None:
         return None
     best.scene_key = scene_key
