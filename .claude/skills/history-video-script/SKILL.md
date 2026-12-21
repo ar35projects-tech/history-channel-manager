@@ -11,9 +11,11 @@ Goal: a script that is accurate, sourced, and clearly authored, so the channel s
 `hcm research "<topic>"` then `hcm script "<topic>"`.
 
 ## Free path (no API key): you are the researcher
-1. `hcm prompt "<topic>" research` prints the instructions and JSON Schema. Follow them: research with web search, prefer museum, university, encyclopedia and primary-source sites, then write ONLY the JSON to `research.json`.
-2. `hcm import "<topic>" research research.json` (fix and retry if validation fails).
-3. `hcm prompt "<topic>" script`, write `script.json`, then `hcm import "<topic>" script script.json`.
+1. `hcm prompt "<topic>" research --show` prints the instructions and JSON Schema (and saves them to the project). Follow them: research with web search, prefer museum, university, encyclopedia and primary-source sites, then write ONLY the JSON to `research.json`.
+2. `hcm import "<topic>" research research.json` (it explains any validation problems; fix and retry).
+3. `hcm prompt "<topic>" script --show`, write `script.json`, then `hcm import "<topic>" script script.json`.
+
+The owner can also do this by hand with free ChatGPT: `hcm prompt` copies the prompt, `hcm paste` loads the copied answer.
 
 ## Quality bar (check before moving on)
 - Every fact has a source id; disputed points are marked `disputed` and said to be uncertain out loud.

@@ -27,44 +27,105 @@ def _scene_sets(script: Script) -> dict[str, list[Scene]]:
 
 def _no_llm(topic: str, stage: str) -> None:
     typer.echo(
-        f"No Claude API credentials found, so {stage} runs in free mode:\n"
-        f"  1. hcm prompt \"{topic}\" {stage} > {stage}_prompt.txt\n"
-        f"  2. Paste it into Claude Code or claude.ai (your subscription) and save the JSON reply as {stage}.json\n"
-        f"  3. hcm import \"{topic}\" {stage} {stage}.json\n"
+        f"No Claude API key, so {stage} uses copy-paste mode (free with ChatGPT, Gemini, claude.ai or any chatbot):\n"
+        f"  1. hcm prompt \"{topic}\" {stage}     (copies the prompt for you)\n"
+        f"  2. Paste it into the chatbot, wait for the full answer, click its Copy button\n"
+        f"  3. hcm paste \"{topic}\" {stage}\n"
         "Or run `hcm demo` to try the whole pipeline with a bundled sample script."
     )
     raise typer.Exit(2)
 
 
+def _load_stage(p: Project, stage: str, text: str) -> str:
+    """Validate chatbot output and save it. Returns a summary line; raises ValueError with a readable message."""
+    from pydantic import ValidationError
+
+    from .clipboard import extract_json
+    raw = extract_json(text)
+    try:
+        if stage == "research":
+            r = Research.model_validate_json(raw)
+            p.save("research.json", r)
+            p.set_stage(Stage.RESEARCHED, "imported")
+            return f"{len(r.facts)} facts, {len(r.sources)} sources"
+        if stage == "script":
+            s = Script.model_validate_json(raw)
+            p.save("script.json", s)
+            p.set_stage(Stage.SCRIPTED, "imported")
+            return f"{len(s.scenes)} scenes, {len(s.reels)} reels"
+    except ValidationError as e:
+        problems = "\n".join(f"- {'.'.join(str(x) for x in err['loc'])}: {err['msg']}" for err in e.errors()[:15])
+        raise ValueError(f"The JSON is missing or has wrong fields:\n{problems}") from e
+    raise typer.BadParameter("stage must be research or script")
+
+
+def _check_stage(stage: str) -> None:
+    if stage not in ("research", "script"):
+        raise typer.BadParameter("stage must be research or script")
+
+
 @app.command()
-def prompt(topic: str, stage: str = typer.Argument(..., help="research or script")):
-    """Print a ready-to-paste prompt for the free path (Claude Code / claude.ai)."""
+def prompt(topic: str, stage: str = typer.Argument(..., help="research or script"),
+           show: bool = typer.Option(False, "--show", help="Also print the prompt here")):
+    """Copy-paste mode, step 1: copy a ready-made prompt for ChatGPT or any chatbot."""
+    from . import clipboard
     from .llm import manual_prompt
-    research_obj = None
+    _check_stage(stage)
     if stage == "script":
-        research_obj = Project.load(topic).read("research.json", Research)
+        p = Project.load(topic)
+        if not (p.path / "research.json").exists():
+            raise typer.BadParameter(f"Do research first: hcm prompt \"{topic}\" research")
+        text = manual_prompt(stage, topic, p.read("research.json", Research))
     else:
-        Project.create(topic)
-    typer.echo(manual_prompt(stage, topic, research_obj))
+        p = Project.create(topic)
+        text = manual_prompt(stage, topic)
+    saved = p.path / f"{stage}_prompt.txt"
+    saved.write_text(text, encoding="utf-8")
+    if show:
+        typer.echo(text)
+    copied = clipboard.copy(text)
+    typer.echo(("Prompt copied to your clipboard. " if copied else f"Open {saved} and copy everything. ")
+               + f"(Also saved at {saved})\n"
+               "Next: paste it into ChatGPT (or any chatbot). When the answer is complete, click its Copy button, "
+               f"then run:\n  hcm paste \"{topic}\" {stage}")
+
+
+@app.command()
+def paste(topic: str, stage: str = typer.Argument(..., help="research or script")):
+    """Copy-paste mode, step 2: load the chatbot's answer from your clipboard."""
+    from . import clipboard
+    _check_stage(stage)
+    text = clipboard.paste()
+    if text is None:
+        typer.echo("Couldn't read the clipboard here. Save the answer to a file and use: "
+                   f"hcm import \"{topic}\" {stage} answer.json")
+        raise typer.Exit(1)
+    _import_text(topic, stage, text, source="clipboard")
 
 
 @app.command("import")
 def import_(topic: str, stage: str = typer.Argument(..., help="research or script"), file: Path = typer.Argument(...)):
-    """Validate and load JSON produced by the free path."""
-    text = file.read_text(encoding="utf-8").strip()
-    if text.startswith("```"):  # tolerate a fenced reply
-        text = text.split("\n", 1)[1].rsplit("```", 1)[0]
+    """Load the chatbot's answer from a file (same as paste, for saved answers)."""
+    _check_stage(stage)
+    _import_text(topic, stage, file.read_text(encoding="utf-8"), source=str(file))
+
+
+def _import_text(topic: str, stage: str, text: str, source: str) -> None:
+    from . import clipboard
     p = Project.create(topic)
-    if stage == "research":
-        p.save("research.json", Research.model_validate_json(text))
-        p.set_stage(Stage.RESEARCHED, "imported")
-    elif stage == "script":
-        s = Script.model_validate_json(text)
-        p.save("script.json", s)
-        p.set_stage(Stage.SCRIPTED, "imported")
-    else:
-        raise typer.BadParameter("stage must be research or script")
-    typer.echo(f"Imported {stage} for {p.topic}")
+    try:
+        summary = _load_stage(p, stage, text)
+    except ValueError as e:
+        (p.path / f"{stage}_answer_rejected.txt").write_text(text, encoding="utf-8")
+        fix = clipboard.fix_request(str(e))
+        copied = clipboard.copy(fix)
+        typer.echo(f"That answer from the {source} couldn't be used.\n{e}\n\n"
+                   + ("A fix-up message is now on your clipboard: paste it into the same chat, copy the new answer, "
+                      f"and run `hcm paste \"{topic}\" {stage}` again." if copied else
+                      "Ask the chatbot to fix the problems above and reply with the complete JSON only."))
+        raise typer.Exit(1)
+    nxt = (f'hcm prompt "{topic}" script' if stage == "research" else f'hcm run "{topic}"')
+    typer.echo(f"Loaded {stage} for {p.topic}: {summary}. Next: {nxt}")
 
 
 @app.command()

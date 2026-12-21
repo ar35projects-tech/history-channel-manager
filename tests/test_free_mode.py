@@ -68,21 +68,59 @@ def test_thumbnail(tmp_path):
     assert make_thumbnail(None, "No image", tmp_path / "t2.jpg").exists()
 
 
-def test_manual_prompt_and_import(tmp_path):
+@pytest.fixture
+def fake_clipboard(monkeypatch):
+    from hcm import clipboard
+    board = {"text": None}
+    monkeypatch.setattr(clipboard, "copy", lambda t: board.__setitem__("text", t) or True)
+    monkeypatch.setattr(clipboard, "paste", lambda: board["text"])
+    return board
+
+
+def test_copy_paste_flow(fake_clipboard):
     from typer.testing import CliRunner
     from hcm.cli import app
-    from hcm.llm import manual_prompt
-    text = manual_prompt("research", "Gutenberg")
-    assert "JSON Schema" in text and '"facts"' in text
     runner = CliRunner()
-    r = runner.invoke(app, ["import", "Gutenberg", "research", str(SAMPLES / "gutenberg.research.json")])
-    assert r.exit_code == 0, r.output
+    r = runner.invoke(app, ["prompt", "Gutenberg", "research"])
+    assert r.exit_code == 0 and "copied to your clipboard" in r.output
+    assert "Search the web" in fake_clipboard["text"] and '"facts"' in fake_clipboard["text"]
+    # a typical ChatGPT reply: chatter + fenced JSON
+    fake_clipboard["text"] = ("Sure! Here's the research:\n```json\n" + (SAMPLES / "gutenberg.research.json").read_text()
+                              + "\n```\nLet me know if you need more.")
+    r = runner.invoke(app, ["paste", "Gutenberg", "research"])
+    assert r.exit_code == 0 and "7 facts" in r.output, r.output
     r = runner.invoke(app, ["prompt", "Gutenberg", "script"])
-    assert r.exit_code == 0 and "Reply with ONLY a JSON object" in r.output
-    fenced = tmp_path / "s.json"
-    fenced.write_text("```json\n" + (SAMPLES / "gutenberg.script.json").read_text() + "\n```")
-    r = runner.invoke(app, ["import", "Gutenberg", "script", str(fenced)])
-    assert r.exit_code == 0, r.output
+    assert r.exit_code == 0 and "OUTPUT FORMAT" in fake_clipboard["text"]
+    r = runner.invoke(app, ["import", "Gutenberg", "script", str(SAMPLES / "gutenberg.script.json")])
+    assert r.exit_code == 0 and "8 scenes" in r.output, r.output
+
+
+def test_bad_answer_puts_fix_request_on_clipboard(fake_clipboard):
+    from typer.testing import CliRunner
+    from hcm.cli import app
+    fake_clipboard["text"] = '{"topic": "Gutenberg", "summary": "x"}'
+    r = CliRunner().invoke(app, ["paste", "Gutenberg", "research"])
+    assert r.exit_code == 1 and "missing or has wrong fields" in r.output
+    assert fake_clipboard["text"].startswith("Your JSON did not pass validation") and "facts" in fake_clipboard["text"]
+
+
+@pytest.mark.parametrize("reply", [
+    '{"a": 1}',
+    'Here you go:\n```json\n{"a": 1}\n```',
+    'Intro text {"a": 1} outro',
+    '{"a": [1, 2,], }',
+])
+def test_extract_json_forgiving(reply):
+    from hcm.clipboard import extract_json
+    assert json.loads(extract_json(reply)) == {"a": [1, 2]} or json.loads(extract_json(reply)) == {"a": 1}
+
+
+def test_extract_json_explains_failure():
+    from hcm.clipboard import extract_json
+    with pytest.raises(ValueError, match="No JSON"):
+        extract_json("I can't help with that.")
+    with pytest.raises(ValueError, match="empty"):
+        extract_json("   ")
 
 
 def test_research_without_llm_explains_free_path():

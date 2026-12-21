@@ -24,7 +24,7 @@ The first run downloads the free Kokoro voice model (about 330 MB) once.
 
 | Stage | Free option (default without keys) | Paid upgrade |
 |---|---|---|
-| Research + script | `hcm prompt` -> paste into Claude Code or claude.ai (your subscription) -> `hcm import` | Claude API (`ant auth login`), fully automatic with web search |
+| Research + script | Copy-paste mode: `hcm prompt` -> free ChatGPT or any chatbot -> `hcm paste` | Claude API (`ant auth login`), fully automatic with web search |
 | Images | Wikimedia Commons + Openverse, license-filtered, keyword ranking | Claude vision picks the best image per scene |
 | Voice | Kokoro, natural-sounding neural TTS on your PC (`KOKORO_VOICE`); Piper as a lighter backup | ElevenLabs (`ELEVENLABS_API_KEY`) |
 | Render, captions, thumbnail | FFmpeg + Pillow | none needed |
@@ -32,22 +32,31 @@ The first run downloads the free Kokoro voice model (about 330 MB) once.
 | YouTube upload | YouTube Data API (free quota) | none needed |
 | Instagram Reels | Instagram Graph API (free) + a public file host, e.g. Cloudflare R2 free tier | none needed |
 
-## Free path for a new topic
+## Copy-paste mode: free research and scripts with ChatGPT (or any chatbot)
+
+No API key needed. Works with free ChatGPT, Gemini, claude.ai or any chatbot that can search the web.
 
 ```bash
-hcm prompt "The fall of Constantinople, 1453" research > research_prompt.txt
-#  paste into Claude Code / claude.ai, save the JSON reply as research.json
-hcm import "The fall of Constantinople, 1453" research research.json
-hcm prompt "The fall of Constantinople, 1453" script > script_prompt.txt
-#  paste, save the reply as script.json
-hcm import "The fall of Constantinople, 1453" script script.json
+hcm prompt "The fall of Constantinople, 1453" research
+#  -> the prompt is now on your clipboard. Paste it into ChatGPT, wait for the full answer,
+#     click the answer's Copy button, then:
+hcm paste "The fall of Constantinople, 1453" research
+
+hcm prompt "The fall of Constantinople, 1453" script
+#  -> paste into the same or a new chat, copy the answer, then:
+hcm paste "The fall of Constantinople, 1453" script
+
 hcm run "The fall of Constantinople, 1453"     # images -> voice -> render -> thumbnail
 ```
 
-In Claude Code you can skip copy-paste: ask it to "research and script <topic> for hcm"; the skills in
-`.claude/skills/` tell it to write the JSON and run `hcm import`.
+- `hcm paste` ignores chatty text around the answer, code fences and small JSON slips.
+- If the answer is incomplete or wrong, `hcm paste` explains what's missing and puts a ready-made
+  "please fix" message on your clipboard: paste it into the same chat, copy the new answer, run `hcm paste` again.
+- Prompts are also saved in `projects/<slug>/research_prompt.txt` and `script_prompt.txt`;
+  `hcm import <topic> <stage> answer.json` loads an answer saved to a file.
+- Check the facts: free chatbots can be wrong. Spot-check dates and names against the source links in `research.json`.
 
-With Claude API credentials, `hcm run "<topic>"` does research and script automatically.
+With Claude API credentials, `hcm run "<topic>"` does research and script automatically instead.
 
 ## Review and publish
 
@@ -73,7 +82,7 @@ Run `hcm next` daily:
 - macOS/Linux: `crontab -e`, then `0 6 * * * cd /path/to/hcm && .venv/bin/hcm next >> logs/next.log 2>&1`
 - Windows: Task Scheduler, daily trigger, action `C:\path\to\hcm\.venv\Scripts\hcm.exe next`, start in `C:\path\to\hcm`
 
-In free mode `hcm next` stops at research and prints the prompt steps; the topic stays queued.
+In copy-paste mode `hcm next` stops at research and prints the steps; the topic stays queued.
 
 ## Status
 
