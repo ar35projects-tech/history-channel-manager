@@ -229,3 +229,101 @@ def test_missing_scene_images_fall_back(monkeypatch, tmp_path):
     # already used everywhere: reuse rather than return nothing
     again = images.pick_for_scene(scene, "long:1", tmp_path, {"u1"}, fallback_queries=["Mainz"])
     assert again.file_url == "u1"
+
+
+def test_keywords_and_region_clash_pick_the_right_picture():
+    from hcm.models import Scene
+    scene = Scene(index=0, narration="n", visual_brief="Medieval scribe at a writing desk",
+                  image_queries=["medieval scribe manuscript"])
+    scroll = ImageAsset(scene_key="", title="Scribe.jpg", page_url="", file_url="cn", license="Public domain",
+                        author="a", attribution="", keywords="Chinese scroll Ming dynasty scribe")
+    monk = ImageAsset(scene_key="", title="Miniature 1450.jpg", page_url="", file_url="eu", license="CC BY-SA 4.0",
+                      author="a", attribution="", keywords="Medieval European manuscript illumination scribe Germany")
+    assert images.heuristic_rank(scene, [scroll, monk], context="Gutenberg Mainz printing").file_url == "eu"
+
+
+def test_download_suffix_ignores_query_string(monkeypatch, tmp_path):
+    import io
+    buf = io.BytesIO()
+    Image.new("RGB", (10, 10)).save(buf, "PNG")
+
+    class FakeStream:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def raise_for_status(self): pass
+        def iter_bytes(self): yield buf.getvalue()
+
+    monkeypatch.setattr(images.httpx, "stream", lambda *a, **k: FakeStream())
+    a = ImageAsset(scene_key="", title="t", page_url="", file_url="https://x/img.png?width=2560&foo=1",
+                   license="CC0", author="a", attribution="")
+    out = Path(images.download(a, tmp_path).local_path)
+    assert out.suffix == ".png" and out.exists()
+
+
+def test_download_rejects_non_image(monkeypatch, tmp_path):
+    class FakeStream:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def raise_for_status(self): pass
+        def iter_bytes(self): yield b"<html>Forbidden</html>"
+
+    monkeypatch.setattr(images.httpx, "stream", lambda *a, **k: FakeStream())
+    a = ImageAsset(scene_key="", title="t", page_url="", file_url="https://x/a.jpg", license="CC0", author="a", attribution="")
+    with pytest.raises(Exception):
+        images.download(a, tmp_path)
+    assert not list(tmp_path.iterdir())  # no half-written or bogus file left behind
+
+
+def test_rate_limit_retry(monkeypatch):
+    calls = []
+
+    def fake_get(url, **k):
+        calls.append(1)
+        req = httpx.Request("GET", url)
+        if len(calls) < 3:
+            return httpx.Response(429, headers={"Retry-After": "0"}, request=req)
+        return httpx.Response(200, json={"ok": True}, request=req)
+
+    monkeypatch.setattr(images.httpx, "get", fake_get)
+    monkeypatch.setattr(images.time, "sleep", lambda s: None)
+    assert images._get("https://x").json() == {"ok": True} and len(calls) == 3
+
+
+def test_commons_skipped_without_contact(monkeypatch):
+    monkeypatch.delenv("WIKIMEDIA_CONTACT", raising=False)
+    called = []
+    monkeypatch.setattr(images, "search_commons", lambda q: called.append("commons") or [])
+    monkeypatch.setattr(images, "search_openverse", lambda q: called.append("openverse") or [])
+    images.search_all("x")
+    assert called == ["openverse"]
+
+
+def test_framing_keeps_tall_portraits_whole(tmp_path):
+    from hcm import render as rnd
+    tall = tmp_path / "tall.jpg"
+    Image.new("RGB", (800, 1200)).save(tall)
+    graph, fx, fy, fitted = rnd.framing(tall, 3840, 2160)
+    assert fitted and "boxblur" in graph and fy < 0.5          # whole portrait over a blurred backdrop
+    wide = tmp_path / "wide.jpg"
+    Image.new("RGB", (1600, 1000)).save(wide)
+    graph, fx, fy, fitted = rnd.framing(wide, 3840, 2160)
+    assert not fitted and graph.startswith("scale=")
+
+
+def test_no_picture_shown_twice_in_a_row(tmp_path, fake_clipboard):
+    from typer.testing import CliRunner
+    from hcm.cli import _shots, app
+    from hcm.project import Project
+    assert CliRunner().invoke(app, ["import", "G", "script", str(SAMPLES / "gutenberg.script.json")]).exit_code == 0
+    p = Project.load("G")
+    assets = []
+    for i in (0, 4, 6):  # only three scenes of eight have their own picture
+        f = p.path / "images" / f"{i}.jpg"
+        Image.new("RGB", (1600, 900)).save(f)
+        assets.append(ImageAsset(scene_key=f"long:{i}", title="t", page_url="", file_url=f"u{i}", local_path=str(f),
+                                 license="CC0", author="a", attribution=""))
+    p.save("images.json", assets)
+    s = p.read("script.json", Script)
+    shots = _shots(p, s, "long", (1920, 1080))
+    seq = [sh.image.name for sh in shots]
+    assert all(a != b for a, b in zip(seq, seq[1:])), seq

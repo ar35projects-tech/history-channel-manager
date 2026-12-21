@@ -20,15 +20,76 @@ class Shot:
     caption: str
 
 
-def motion(index: int, frames: int, w: int, h: int) -> str:
-    """Alternate zoom-in, zoom-out, pan-right, pan-left so consecutive shots differ."""
+def motion(index: int, frames: int, w: int, h: int, fx: float = 0.5, fy: float = 0.5,
+           zoom_only: bool = False) -> str:
+    """Alternate zoom-in, zoom-out, pan-right, pan-left so consecutive shots differ.
+    Zooms close in on the focus point (fx, fy as fractions of the frame), e.g. a face."""
     z_in = f"min(1+0.15*on/{frames},1.15)"
     z_out = f"max(1.15-0.15*on/{frames},1.0)"
-    center_x, center_y = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+    focus_x, focus_y = f"(iw-iw/zoom)*{fx:.3f}", f"(ih-ih/zoom)*{fy:.3f}"
     pan_r = f"(iw-iw/zoom)*on/{frames}"
     pan_l = f"(iw-iw/zoom)*(1-on/{frames})"
-    z, x = [(z_in, center_x), (z_out, center_x), ("1.12", pan_r), ("1.12", pan_l)][index % 4]
-    return f"zoompan=z='{z}':x='{x}':y='{center_y}':d={frames}:s={w}x{h}:fps={FPS}"
+    moves = [(z_in, focus_x), (z_out, focus_x), ("1.12", pan_r), ("1.12", pan_l)]
+    z, x = moves[index % 2] if zoom_only else moves[index % 4]
+    return f"zoompan=z='{z}':x='{x}':y='{focus_y}':d={frames}:s={w}x{h}:fps={FPS}"
+
+
+def find_focus(image: Path) -> tuple[float, float]:
+    """Where the important part of a picture is, as fractions (x, y).
+
+    Uses face detection when OpenCV is installed (free: opencv-python-headless), so portraits keep
+    their faces in frame. Otherwise assumes the upper-middle for tall pictures (heads are usually there).
+    """
+    from PIL import Image
+    with Image.open(image) as im:
+        iw, ih = im.size
+    try:
+        import cv2
+        gray = cv2.imread(str(image), cv2.IMREAD_GRAYSCALE)
+        if gray is not None:
+            scale = 800 / max(gray.shape)
+            if scale < 1:
+                gray = cv2.resize(gray, None, fx=scale, fy=scale)
+            cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+            faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=6,
+                                             minSize=(max(24, gray.shape[1] // 20),) * 2)
+            if len(faces):
+                x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
+                gh, gw = gray.shape
+                # aim a little above the face centre so the whole head, not the chin, is framed
+                return (x + w / 2) / gw, max(0.0, (y + h * 0.4) / gh)
+    except (ImportError, AttributeError):  # OpenCV missing, or a build without Haar cascades
+        pass
+    return 0.5, (0.35 if ih > iw else 0.5)
+
+
+def framing(image: Path, w2: int, h2: int) -> tuple[str, float, float, bool]:
+    """Filters that fill a w2 x h2 canvas from the picture, plus the focus inside that canvas.
+
+    - Similar shape: crop to fill, keeping the focus point (e.g. a face) in the frame.
+    - Very different shape (a tall portrait in a wide video, or the reverse): show the whole picture
+      over a blurred, darkened copy of itself, so nothing important is cut off.
+    """
+    from PIL import Image
+    with Image.open(image) as im:
+        iw, ih = im.size
+    mismatch = max((iw / ih) / (w2 / h2), (w2 / h2) / (iw / ih))
+    fx, fy = find_focus(image)
+    if mismatch > 1.45:
+        graph = (f"split[bgs][fgs];[bgs]scale={w2}:{h2}:force_original_aspect_ratio=increase,"
+                 f"crop={w2}:{h2},boxblur=40:2,eq=brightness=-0.18[bg];"
+                 f"[fgs]scale={w2}:{h2}:force_original_aspect_ratio=decrease[fg];"
+                 f"[bg][fg]overlay=(W-w)/2:(H-h)/2")
+        # the picture sits in the middle; keep zooms centred on its focus horizontally/vertically
+        fit = min(w2 / iw, h2 / ih)
+        ox, oy = (w2 - iw * fit) / 2, (h2 - ih * fit) / 2
+        return graph, (ox + fx * iw * fit) / w2, (oy + fy * ih * fit) / h2, True
+    scale = max(w2 / iw, h2 / ih)
+    sw, sh = max(w2, round(iw * scale)), max(h2, round(ih * scale))
+    cx = min(max(0, round(fx * sw - w2 / 2)), sw - w2)
+    cy = min(max(0, round(fy * sh - h2 / 2)), sh - h2)
+    graph = f"scale={sw}:{sh},crop={w2}:{h2}:{cx}:{cy}"
+    return graph, (fx * sw - cx) / w2, (fy * sh - cy) / h2, False
 
 
 def clip_cmd(shot: Shot, index: int, size: tuple[int, int], out: Path,
@@ -37,12 +98,9 @@ def clip_cmd(shot: Shot, index: int, size: tuple[int, int], out: Path,
     w, h = size
     length = length or shot.duration
     frames = max(1, round(length * FPS))
-    filters = [
-        # oversample 2x so zoompan moves smoothly, fill the frame (crop, no letterbox)
-        f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase",
-        f"crop={w * 2}:{h * 2}",
-        motion(index, frames, w, h),
-    ]
+    # oversample 2x so zoompan moves smoothly
+    base, fx, fy, fitted = framing(shot.image, w * 2, h * 2)
+    filters = [base, motion(index, frames, w, h, fx, fy, zoom_only=fitted)]
     if fade_in:
         filters.append(f"fade=t=in:st=0:d={FADE}")
     if fade_out:

@@ -12,7 +12,7 @@ The full spec and build plan is in [MASTER_PROMPT.md](MASTER_PROMPT.md).
 # needs Python 3.11+ and ffmpeg (brew install ffmpeg / sudo apt install ffmpeg / winget install ffmpeg)
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[dev,free]"
-cp .env.example .env
+cp .env.example .env            # then put your email in WIKIMEDIA_CONTACT (needed for Wikimedia pictures)
 pytest -q                      # includes small real renders
 hcm demo                       # full run on a bundled Gutenberg sample: images, voice, render, thumbnail
 ```
@@ -25,7 +25,7 @@ The first run downloads the free Kokoro voice model (about 330 MB) once.
 | Stage | Free option (default without keys) | Paid upgrade |
 |---|---|---|
 | Research + script | Copy-paste mode: `hcm prompt` -> free ChatGPT or any chatbot -> `hcm paste` | Claude API (`ant auth login`), fully automatic with web search |
-| Images | Wikimedia Commons + Openverse, license-filtered, keyword ranking | Claude vision picks the best image per scene |
+| Images | Wikimedia Commons + Openverse, license-filtered, matched on descriptions and categories; faces kept in frame (OpenCV) | Claude vision picks the best image per scene |
 | Voice | Kokoro, natural-sounding neural TTS on your PC (`KOKORO_VOICE`); Piper as a lighter backup | ElevenLabs (`ELEVENLABS_API_KEY`) |
 | Render, captions, thumbnail | FFmpeg + Pillow | none needed |
 | Music | YouTube Audio Library tracks in `assets/music/` | paid library |
