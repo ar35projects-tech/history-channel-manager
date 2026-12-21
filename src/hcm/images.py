@@ -15,12 +15,15 @@ from .llm import structured
 from .models import ImageAsset, Scene
 
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
-MIN_WIDTH = 1000
+MIN_WIDTH = 800
+DOWNLOAD_WIDTH = 2560  # big enough for 2x-oversampled 1080p zooms, far smaller than many originals
 
 
 def _headers() -> dict:
-    contact = env("WIKIMEDIA_CONTACT") or "set WIKIMEDIA_CONTACT in .env"
-    return {"User-Agent": f"HistoryChannelManager/0.1 ({contact})"}
+    # Wikimedia asks API clients for a descriptive User-Agent with contact details.
+    contact = env("WIKIMEDIA_CONTACT")
+    detail = f"personal history video tool; contact {contact}" if contact else "personal history video tool"
+    return {"User-Agent": f"HistoryChannelManager/0.2 ({detail}) python-httpx"}
 
 
 def _strip_html(s: str) -> str:
@@ -42,13 +45,14 @@ def search_commons(query: str, limit: int = 12) -> list[ImageAsset]:
     params = {
         "action": "query", "format": "json", "generator": "search",
         "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": limit,
-        "prop": "imageinfo", "iiprop": "url|extmetadata|size|mime", "iiurlwidth": 640,
+        "prop": "imageinfo", "iiprop": "url|extmetadata|size|mime", "iiurlwidth": DOWNLOAD_WIDTH,
     }
     r = httpx.get(COMMONS_API, params=params, headers=_headers(), timeout=30)
     r.raise_for_status()
     pages = (r.json().get("query") or {}).get("pages", {})
     out: list[ImageAsset] = []
-    for page in pages.values():
+    # keep the search engine's relevance order
+    for page in sorted(pages.values(), key=lambda pg: pg.get("index", 999)):
         info = (page.get("imageinfo") or [{}])[0]
         meta = info.get("extmetadata", {})
         lic = meta.get("LicenseShortName", {}).get("value", "")
@@ -58,11 +62,14 @@ def search_commons(query: str, limit: int = 12) -> list[ImageAsset]:
             continue
         author = _strip_html(meta.get("Artist", {}).get("value", "")) or "Unknown author"
         title = page["title"].removeprefix("File:")
+        # a resized copy downloads fast and reliably; the original can be 50+ MB
+        big = info.get("thumburl") if info.get("width", 0) > DOWNLOAD_WIDTH else info["url"]
+        small = (info.get("thumburl") or info["url"]).replace(f"/{DOWNLOAD_WIDTH}px-", "/640px-")
         out.append(ImageAsset(
             scene_key="", title=title, page_url=info.get("descriptionurl", ""),
-            file_url=info["url"], license=lic, author=author,
+            file_url=big or info["url"], license=lic, author=author,
             attribution=f'"{title}" by {author}, {lic}, via Wikimedia Commons ({info.get("descriptionurl", "")})',
-            reason=info.get("thumburl", ""),  # temporary: thumbnail for ranking
+            reason=small,  # temporary: thumbnail for ranking
         ))
     return out
 
@@ -115,19 +122,23 @@ def _words(text: str) -> set[str]:
 
 
 def heuristic_rank(scene: Scene, candidates: list[ImageAsset]) -> ImageAsset | None:
-    """Free ranking without an LLM: title keyword overlap with the scene, plus a public-domain bonus."""
-    wanted = _words(" ".join(scene.image_queries) + " " + scene.visual_brief)
-    best, best_score = None, 0.0
-    for c in candidates:
-        overlap = len(wanted & _words(c.title))
-        score = overlap * 2 + (1 if c.license.lower().startswith(("public domain", "pd", "cc0")) else 0)
-        if score > best_score:
-            best, best_score = c, score
-    if best is None or best_score < 2:
+    """Free ranking without an LLM. Candidates arrive in search-relevance order; words shared
+    between the image title and the scene's queries move an image up, public domain breaks ties."""
+    if not candidates:
         return None
+    wanted = _words(" ".join(scene.image_queries) + " " + scene.visual_brief)
+    n = len(candidates)
+
+    def score(i_c):
+        i, c = i_c
+        overlap = len(wanted & _words(c.title))
+        pd = 0.5 if c.license.lower().startswith(("public domain", "pd", "cc0")) else 0.0
+        return overlap * 2 + (n - i) / n + pd
+
+    i, best = max(enumerate(candidates), key=score)
     chosen = best.model_copy()
-    chosen.score = min(10.0, best_score)
-    chosen.reason = "keyword match (free mode, no vision ranking)"
+    chosen.score = round(min(10.0, score((i, best))), 2)
+    chosen.reason = "search relevance + title keywords (free mode)"
     return chosen
 
 
@@ -196,23 +207,33 @@ def download(asset: ImageAsset, folder: Path) -> ImageAsset:
     return asset
 
 
-def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str]) -> ImageAsset | None:
-    seen: dict[str, ImageAsset] = {}
-    for q in scene.image_queries:
-        for c in search_all(q):
-            if c.file_url not in used:
-                seen.setdefault(c.file_url, c)
-        if len(seen) >= 8:
-            break
-    if not seen:
-        return None
+def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str],
+                   fallback_queries: list[str] | None = None) -> ImageAsset | None:
+    """Best licensed image for a scene. Tries the scene's own queries, then broader fallbacks,
+    and allows reusing an earlier image only when nothing new is found."""
     from .llm import llm_available
-    best = rank(scene, list(seen.values())) if llm_available() else heuristic_rank(scene, list(seen.values()))
-    if best is None:
-        return None
-    best.scene_key = scene_key
-    used.add(best.file_url)
-    return download(best, folder)
+    for queries in (scene.image_queries, fallback_queries or []):
+        found: dict[str, ImageAsset] = {}
+        for q in queries:
+            for c in search_all(q):
+                found.setdefault(c.file_url, c)
+            if len([u for u in found if u not in used]) >= 8:
+                break
+        fresh = [c for u, c in found.items() if u not in used] or list(found.values())
+        while fresh:
+            best = rank(scene, fresh) if llm_available() else heuristic_rank(scene, fresh)
+            if best is None:
+                break
+            try:
+                asset = download(best, folder)
+            except (httpx.HTTPError, OSError) as e:
+                print(f"  download failed for {best.title}: {e}")
+                fresh = [c for c in fresh if c.file_url != best.file_url]
+                continue
+            asset.scene_key = scene_key
+            used.add(asset.file_url)
+            return asset
+    return None
 
 
 def credits_text(assets: list[ImageAsset]) -> str:

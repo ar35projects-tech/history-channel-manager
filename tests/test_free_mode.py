@@ -42,7 +42,9 @@ def test_heuristic_rank_prefers_matching_title():
     b = ImageAsset(scene_key="", title="Gutenberg Bible, Lenox Copy.jpg", page_url="", file_url="b",
                    license="Public domain", author="x", attribution="")
     assert images.heuristic_rank(scene, [a, b]).file_url == "b"
-    assert images.heuristic_rank(scene, [a]) is None
+    # with no keyword match the top search result is still used (never an empty frame)
+    assert images.heuristic_rank(scene, [a]).file_url == "a"
+    assert images.heuristic_rank(scene, []) is None
 
 
 def test_openverse_parsing(monkeypatch):
@@ -198,3 +200,32 @@ def test_publish_dry_run_uses_hosting(monkeypatch):
     assert "would upload reel0.mp4 -> https://pub-x.r2.dev/gutenberg/reel0.mp4" in r.output
     results = json.loads((p.path / "publish.json").read_text())
     assert {x["platform"] for x in results} == {"youtube", "instagram"}
+
+
+@pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="ffmpeg not installed")
+def test_finish_scene_trims_dead_air(tmp_path):
+    """0.5 s lead-in + speech + 1 s mid pause + speech + 0.6 s tail -> tight speech with short breaths."""
+    import subprocess
+    from hcm import voice
+    f = tmp_path / "s.mp3"
+    tone = "sine=frequency=220:duration=1"
+    graph = (f"anullsrc=r=24000:cl=mono:d=0.5[a];{tone}[b];anullsrc=r=24000:cl=mono:d=1.0[c];"
+             f"{tone}[d];anullsrc=r=24000:cl=mono:d=0.6[e];[a][b][c][d][e]concat=n=5:v=0:a=1")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", graph, str(f)], check=True)
+    d = voice.finish_scene(f, gap=0.15)
+    assert 2.2 < d < 2.9, d        # was 4.1 s (mp3 frames add a few hundredths)
+
+
+def test_missing_scene_images_fall_back(monkeypatch, tmp_path):
+    from hcm.models import ImageAsset, Scene
+    hits = {"Mainz": [ImageAsset(scene_key="", title="Mainz view.jpg", page_url="", file_url="u1",
+                                 license="Public domain", author="a", attribution="x", reason="")]}
+    monkeypatch.setattr(images, "search_all", lambda q: hits.get(q, []))
+    monkeypatch.setattr(images, "download", lambda a, folder: a)
+    monkeypatch.setenv("HCM_LLM", "off")
+    scene = Scene(index=0, narration="n", visual_brief="brief", image_queries=["nothing here"])
+    got = images.pick_for_scene(scene, "long:0", tmp_path, set(), fallback_queries=["brief", "Mainz"])
+    assert got.file_url == "u1" and got.scene_key == "long:0"
+    # already used everywhere: reuse rather than return nothing
+    again = images.pick_for_scene(scene, "long:1", tmp_path, {"u1"}, fallback_queries=["Mainz"])
+    assert again.file_url == "u1"
