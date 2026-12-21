@@ -148,7 +148,7 @@ Write the script.
 
 
 def manual_prompt(stage: str, topic: str, research: Research | None = None) -> str:
-    """A self-contained prompt to paste into Claude Code or claude.ai when no API key is set.
+    """A self-contained prompt to paste into ChatGPT (free), Gemini, claude.ai or any chatbot.
 
     The reply must be JSON matching the schema; save it and load it with `hcm import`.
     """
@@ -160,8 +160,12 @@ def manual_prompt(stage: str, topic: str, research: Research | None = None) -> s
         system, body, schema = SCRIPT_SYSTEM, script_prompt(research), Script
     else:
         raise ValueError("stage must be research or script")
+    web = ("Search the web for this. Every source must be a real page you actually found, with its real URL.\n\n"
+           if stage == "research" else "")
     return (
-        f"{system}\n\n{body}\n\n"
-        "Reply with ONLY a JSON object (no prose, no code fences) that validates against this JSON Schema:\n"
-        f"{json.dumps(schema.model_json_schema(), indent=1)}\n"
+        f"{system}\n\n{web}{body}\n\n"
+        "OUTPUT FORMAT (important): reply with ONE JSON object and nothing else. No introduction, no notes, "
+        "no markdown. If your answer would be long, keep going until the JSON is complete. "
+        "It must validate against this JSON Schema:\n"
+        f"{json.dumps(schema.model_json_schema(), separators=(',', ':'))}\n"
     )
