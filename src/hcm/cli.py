@@ -13,7 +13,7 @@ from . import render as rnd
 from .config import ROOT, channel, env
 from .models import ImageAsset, PublishResult, Research, Scene, Script, Stage
 from .project import Project
-from .voice import add_pause, provider
+from .voice import finish_scene, provider
 
 app = typer.Typer(help="History Channel Manager", no_args_is_help=True)
 
@@ -180,20 +180,34 @@ def images(topic: str):
     """Find licensed images, rank with Claude vision, download -> images.json"""
     p = Project.load(topic)
     s = p.read("script.json", Script)
+    if not img.commons_ready():
+        typer.echo("Note: WIKIMEDIA_CONTACT is empty in .env, so Wikimedia Commons (the best source for history "
+                   "pictures) is skipped; Wikimedia blocks tools that don't give a contact. Add your email there "
+                   "for much better pictures. Using Openverse only for now.")
+    context = p.topic
+    if (p.path / "research.json").exists():
+        r = p.read("research.json", Research)
+        context += " " + " ".join(r.key_figures)
     used: set[str] = set()
     chosen: list[ImageAsset] = []
     missing: list[str] = []
     for set_name, scenes in _scene_sets(s).items():
         for sc in scenes:
             key = f"{set_name}:{sc.index}"
-            asset = img.pick_for_scene(sc, key, p.path / "images", used)
+            fallbacks = [sc.visual_brief, f"{p.topic} {sc.on_screen_text or ''}".strip(), p.topic]
+            asset = img.pick_for_scene(sc, key, p.path / "images", used, fallback_queries=fallbacks, context=context)
             if asset:
                 chosen.append(asset)
                 typer.echo(f"{key}: {asset.title} ({asset.license}, score {asset.score})")
             else:
                 missing.append(key)
-                typer.echo(f"{key}: no suitable licensed image, a title card will be used")
+                typer.echo(f"{key}: no licensed image found; another picture from this video will be used")
     p.save("images.json", chosen)
+    total = len(chosen) + len(missing)
+    typer.echo(f"Pictures found for {len(chosen)} of {total} scenes.")
+    if not chosen:
+        typer.echo("No pictures at all: this usually means the image sites couldn't be reached. "
+                   "Check your internet connection or firewall, then run `hcm images` again.")
     (p.path / "credits.txt").write_text(img.credits_text(chosen), encoding="utf-8")
     p.set_stage(Stage.IMAGES_SELECTED, f"{len(chosen)} images, {len(missing)} missing")
 
@@ -204,13 +218,18 @@ def voice(topic: str):
     p = Project.load(topic)
     s = p.read("script.json", Script)
     tts = provider()
-    pause = float(channel().get("scene_pause_s", 0.5))
+    ch = channel()
+    gap = float(ch.get("scene_gap_s", 0.15))
+    chapter_gap = float(ch.get("chapter_gap_s", 0.45))
+    chapter_starts = {c.first_scene_index for c in s.chapters if c.first_scene_index > 0}
     total = 0.0
     for set_name, scenes in _scene_sets(s).items():
         for sc in scenes:
             out = p.path / "audio" / f"{set_name}_{sc.index:03}.mp3"
             tts.synthesize(sc.narration, out)
-            sc.duration_s = add_pause(out, pause)  # breath between scenes, baked into the audio
+            # a slightly longer beat before a new chapter, a short breath everywhere else
+            next_is_chapter = set_name == "long" and (sc.index + 1) in chapter_starts
+            sc.duration_s = finish_scene(out, chapter_gap if next_is_chapter else gap)
             total += sc.duration_s if set_name == "long" else 0
     p.save("script.json", s)
     p.set_stage(Stage.VOICED, f"long form {total / 60:.1f} min, voice={type(tts).__name__}")
@@ -230,15 +249,28 @@ def _title_card(text: str, size: tuple[int, int], out: Path) -> Path:
 def _shots(p: Project, s: Script, set_name: str, size: tuple[int, int]) -> list[rnd.Shot]:
     assets = {a.scene_key: a for a in p.read_list("images.json", ImageAsset)} \
         if (p.path / "images.json").exists() else {}
-    shots, last_image = [], None
-    for sc in _scene_sets(s)[set_name]:
+    scenes = _scene_sets(s)[set_name]
+    own = [Path(a.local_path) for k, a in assets.items() if k.startswith(f"{set_name}:") and Path(a.local_path).exists()]
+    pool = own or [Path(a.local_path) for a in assets.values() if Path(a.local_path).exists()]
+    def own_image(sc: Scene) -> Path | None:
         a = assets.get(f"{set_name}:{sc.index}")
-        if a:
-            image = last_image = Path(a.local_path)
-        elif last_image is not None:
-            image = last_image  # hold the previous real image rather than flash a card
+        return Path(a.local_path) if a and Path(a.local_path).exists() else None
+
+    shots, last_image, turn = [], None, 0
+    for pos, sc in enumerate(scenes):
+        mine = own_image(sc)
+        if mine:
+            image = last_image = mine
+        elif pool:
+            # borrow another picture from this video: not the one just shown, not the next scene's own
+            upcoming = own_image(scenes[pos + 1]) if pos + 1 < len(scenes) else None
+            options = ([x for x in pool if x not in (last_image, upcoming)]
+                       or [x for x in pool if x != last_image] or pool)
+            image = last_image = options[turn % len(options)]
+            turn += 1
         else:
-            card_text = sc.on_screen_text or (s.title_options[0] if sc.index == 0 else "")
+            # no pictures at all: a readable card, never an empty frame
+            card_text = sc.on_screen_text or (s.title_options[0] if sc.index == 0 else sc.visual_brief)
             image = _title_card(card_text, size, p.path / "work" / f"card_{set_name}_{sc.index}.png")
         shots.append(rnd.Shot(image=image, audio=p.path / "audio" / f"{set_name}_{sc.index:03}.mp3",
                               duration=sc.duration_s or 4.0, caption=sc.narration))

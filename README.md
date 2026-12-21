@@ -12,7 +12,7 @@ The full spec and build plan is in [MASTER_PROMPT.md](MASTER_PROMPT.md).
 # needs Python 3.11+ and ffmpeg (brew install ffmpeg / sudo apt install ffmpeg / winget install ffmpeg)
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[dev,free]"
-cp .env.example .env
+cp .env.example .env            # then put your email in WIKIMEDIA_CONTACT (needed for Wikimedia pictures)
 pytest -q                      # includes small real renders
 hcm demo                       # full run on a bundled Gutenberg sample: images, voice, render, thumbnail
 ```
@@ -25,7 +25,7 @@ The first run downloads the free Kokoro voice model (about 330 MB) once.
 | Stage | Free option (default without keys) | Paid upgrade |
 |---|---|---|
 | Research + script | Copy-paste mode: `hcm prompt` -> free ChatGPT or any chatbot -> `hcm paste` | Claude API (`ant auth login`), fully automatic with web search |
-| Images | Wikimedia Commons + Openverse, license-filtered, keyword ranking | Claude vision picks the best image per scene |
+| Images | Wikimedia Commons + Openverse, license-filtered, matched on descriptions and categories; faces kept in frame (OpenCV) | Claude vision picks the best image per scene |
 | Voice | Kokoro, natural-sounding neural TTS on your PC (`KOKORO_VOICE`); Piper as a lighter backup | ElevenLabs (`ELEVENLABS_API_KEY`) |
 | Render, captions, thumbnail | FFmpeg + Pillow | none needed |
 | Music | YouTube Audio Library tracks in `assets/music/` | paid library |
@@ -123,7 +123,9 @@ Apache 2.0 license allows monetized videos. Pick a voice in `.env`:
 | `bm_george`, `bm_fable` | British male, classic documentary feel |
 | `bf_emma` | British female |
 
-`KOKORO_SPEED` (default 0.95) sets the pace and `scene_pause_s` in `channel.yaml` the breath between scenes.
+`KOKORO_SPEED` (default 1.1, a brisk explainer pace) sets the speed. Dead air from the voice engine is trimmed,
+long pauses inside a scene are shortened, and scenes are joined with a short breath (`scene_gap_s`, 0.15 s) or a
+slightly longer beat before a new chapter (`chapter_gap_s`). Each picture is cut to its narration, so they stay in sync.
 Listen to one scene quickly with `hcm voice "<topic>"` and open `projects/<slug>/audio/long_000.mp3`.
 For an even more lifelike or cloned voice, ElevenLabs is the paid upgrade.
 

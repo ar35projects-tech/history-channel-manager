@@ -87,6 +87,9 @@ class ImageAsset(BaseModel):
     attribution: str
     score: float = 0.0
     reason: str = ""
+    keywords: str = ""  # description, categories, tags: used for free-mode matching
+    width: int = 0
+    height: int = 0
 
 
 class PublishResult(BaseModel):

@@ -77,8 +77,8 @@ class PiperTTS(TTSProvider):
             name = download_voice(name, folder)
             model = folder / f"{name}.onnx"
         self.voice = PiperVoice.load(model)
-        # slightly slower than default reads better for documentary narration
-        self.config = SynthesisConfig(length_scale=float(env("PIPER_LENGTH_SCALE", "1.08")), sentence_silence=0.25)
+        # a touch faster than default, with short sentence breaths, for an explainer pace
+        self.config = SynthesisConfig(length_scale=float(env("PIPER_LENGTH_SCALE", "0.92")), sentence_silence=0.12)
 
     def synthesize(self, text: str, out: Path) -> float:
         wav_path = out.with_suffix(".wav")
@@ -96,7 +96,7 @@ class KokoroTTS(TTSProvider):
     Runs on a normal CPU faster than real time. `pip install -e ".[free]"`; the model
     (about 330 MB) downloads once from Hugging Face on first use.
     Voices: af_heart (warm, most natural), af_bella, am_michael, am_fenrir (US);
-    bf_emma, bm_george, bm_fable (UK). Set KOKORO_VOICE; KOKORO_SPEED (default 0.95).
+    bf_emma, bm_george, bm_fable (UK). Set KOKORO_VOICE; KOKORO_SPEED (default 1.1, brisk explainer pace).
     """
 
     SAMPLE_RATE = 24000
@@ -105,7 +105,7 @@ class KokoroTTS(TTSProvider):
         from kokoro import KPipeline
 
         self.voice = env("KOKORO_VOICE", "af_heart")
-        self.speed = float(env("KOKORO_SPEED", "0.95"))
+        self.speed = float(env("KOKORO_SPEED", "1.1"))  # brisk, conversational
         # first letter of the voice name is the language: a = US English, b = UK English, ...
         self.pipeline = KPipeline(lang_code=self.voice[0])
 
@@ -157,13 +157,40 @@ def provider() -> TTSProvider:
     return SilentTTS()
 
 
-def add_pause(path: Path, seconds: float) -> float:
-    """Append silence so each scene ends with a natural breath, and the audio length matches
-    the picture length exactly (otherwise narration drifts ahead of the visuals)."""
-    if seconds <= 0:
+SILENCE_DB = -45  # below this counts as silence
+
+
+def finish_scene(path: Path, gap: float, tighten: bool = True, max_pause: float = 0.28) -> float:
+    """Make one scene's narration sound continuous, then return its exact length.
+
+    1. Trim dead air at the start and end (TTS engines add their own padding).
+    2. Shorten any pause inside the scene that is longer than `max_pause`.
+    3. Add `gap` seconds of silence at the end, a short natural breath before the next scene.
+    The picture for the scene is cut to exactly this length, so voice and visuals stay in sync.
+    """
+    filters = []
+    if tighten:
+        trim = f"silenceremove=start_periods=1:start_threshold={SILENCE_DB}dB:start_silence=0.03"
+        filters += [trim, "areverse", trim, "areverse",
+                    f"silenceremove=stop_periods=-1:stop_duration={max_pause}:"
+                    f"stop_threshold={SILENCE_DB}dB:stop_silence={max_pause * 0.7:.2f}"]
+    if gap > 0:
+        filters.append(f"apad=pad_dur={gap}")
+    if not filters:
         return probe_duration(path)
-    tmp = path.with_name(path.stem + ".pad" + path.suffix)
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path),
-                    "-af", f"apad=pad_dur={seconds}", "-c:a", "libmp3lame", "-q:a", "2", str(tmp)], check=True)
+    original = probe_duration(path)
+    tmp = path.with_name(path.stem + ".tight" + path.suffix)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-af", ",".join(filters),
+                    "-c:a", "libmp3lame", "-q:a", "2", str(tmp)], check=True)
+    new = probe_duration(tmp)
+    if tighten and new < min(0.5, original * 0.3):
+        # nothing audible (e.g. the silent test voice): keep the original timing
+        tmp.unlink(missing_ok=True)
+        return finish_scene(path, gap, tighten=False)
     tmp.replace(path)
-    return probe_duration(path)
+    return new
+
+
+def add_pause(path: Path, seconds: float) -> float:
+    """Append silence only (no trimming)."""
+    return finish_scene(path, seconds, tighten=False)

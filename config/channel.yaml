@@ -6,7 +6,7 @@ narrator_persona: >
   Says clearly when historians disagree or evidence is thin.
 long_form:
   target_minutes: 10
-  words_per_minute: 150
+  words_per_minute: 170       # brisk explainer pace (used to size scripts)
 reels:
   count: 2
   target_seconds: 45
@@ -19,6 +19,7 @@ music:
   dir: assets/music            # only tracks licensed for monetized use
   volume_db: -22
 captions: true
-scene_pause_s: 0.5             # silence after each scene so narration breathes
+scene_gap_s: 0.15              # breath between scenes (dead air is trimmed first)
+chapter_gap_s: 0.45            # slightly longer beat before a new chapter
 crossfade_s: 0.6              # seconds of dissolve between scenes; 0 for hard cuts
 require_review: true           # keep true: needed for monetization quality
