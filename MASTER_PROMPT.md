@@ -33,6 +33,15 @@ YouTube's Partner Program does not monetize "inauthentic content": repetitive, t
 - No AI personas of real people, no fabricated quotes, no distressing content made for shock value.
 - Images: only Public Domain, CC0, CC BY, or CC BY-SA (and attribute them). Never scrape Google Images or stock sites without a license. Music: only tracks with a license for monetized use (YouTube Audio Library or a paid library).
 
+## Free-first rule
+
+Every stage must run end to end with free tools; paid services are optional upgrades chosen by config:
+- Research + script: Claude API when credentials exist, otherwise `hcm prompt` / `hcm import` through Claude Code or claude.ai.
+- Images: Wikimedia Commons + Openverse (free); Claude vision ranking only with an API key, keyword ranking otherwise.
+- Voice: Piper (free, offline) by default; ElevenLabs when keyed.
+- Hosting for Instagram: any free public bucket tier (e.g. Cloudflare R2).
+`hcm demo` must always work with no keys.
+
 ## Tech stack
 
 - Python 3.11+, managed with `uv` (or pip), package `hcm` under `src/`.
@@ -71,6 +80,11 @@ Each stage reads the previous stage's files and writes its own, so any stage can
 7. **M7 Publish**: YouTube upload + schedule + thumbnail, Instagram Reels publish. Dry-run mode by default.
 8. **M8 Queue + scheduler**: topic backlog, cron/daily job, posting calendar.
 9. **M9 Dashboard + analytics**: views, retention, RPM from YouTube Analytics API, feeding topic selection.
+
+## Progress
+
+- Done: M1-M7 scaffold, free mode (Piper, Openverse, prompt/import, demo), thumbnails, topic queue + `hcm next`.
+- Next: auto-upload renders to R2/S3 for Instagram, crossfades, M9 dashboard + analytics.
 
 ## Engineering rules
 

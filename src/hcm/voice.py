@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+import wave
 from pathlib import Path
 
 import httpx
@@ -55,5 +56,53 @@ class ElevenLabsTTS(TTSProvider):
         return probe_duration(out)
 
 
+class PiperTTS(TTSProvider):
+    """Free, offline neural TTS (MIT licensed). `pip install piper-tts`.
+
+    The voice model downloads once (60 to 120 MB depending on quality) into assets/voices/.
+    Pick another voice with PIPER_VOICE, e.g. en_GB-alan-medium or en_US-ryan-high.
+    """
+
+    def __init__(self) -> None:
+        from piper_tts import PiperVoice, SynthesisConfig
+        from piper_tts.download_voices import download_voice
+
+        from .config import ROOT
+
+        name = env("PIPER_VOICE", "en_US-ryan-high")
+        folder = ROOT / "assets" / "voices"
+        folder.mkdir(parents=True, exist_ok=True)
+        model = folder / f"{name}.onnx"
+        if not model.exists():
+            name = download_voice(name, folder)
+            model = folder / f"{name}.onnx"
+        self.voice = PiperVoice.load(model)
+        # slightly slower than default reads better for documentary narration
+        self.config = SynthesisConfig(length_scale=float(env("PIPER_LENGTH_SCALE", "1.08")), sentence_silence=0.25)
+
+    def synthesize(self, text: str, out: Path) -> float:
+        wav_path = out.with_suffix(".wav")
+        with wave.open(str(wav_path), "wb") as wf:
+            self.voice.synthesize_wav(text, wf, syn_config=self.config)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav_path),
+                        "-c:a", "libmp3lame", "-q:a", "2", str(out)], check=True)
+        wav_path.unlink(missing_ok=True)
+        return probe_duration(out)
+
+
+def _piper_installed() -> bool:
+    try:
+        import piper_tts  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def provider() -> TTSProvider:
-    return ElevenLabsTTS() if env("ELEVENLABS_API_KEY") else SilentTTS()
+    """HCM_TTS=elevenlabs|piper|silent. Default: ElevenLabs if keyed, else free Piper, else silent."""
+    choice = (env("HCM_TTS") or "").lower()
+    if choice == "elevenlabs" or (not choice and env("ELEVENLABS_API_KEY")):
+        return ElevenLabsTTS()
+    if choice == "piper" or (not choice and _piper_installed()):
+        return PiperTTS()
+    return SilentTTS()

@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+free = ["piper-tts>=1.9"]  # offline narrator voice, no account needed
 
 [project.scripts]
 hcm = "hcm.cli:app"

@@ -1,0 +1,100 @@
+{
+  "topic": "Gutenberg's printing press",
+  "summary": "In Mainz in the mid-1400s, Johannes Gutenberg combined cast metal type, oil-based ink and a screw press into a system that made printing books fast and repeatable. His Bible, finished around 1455, showed what it could do. He lost his business in a lawsuit, but within decades presses spread across Europe.",
+  "timeline": [
+    "c. 1400: Gutenberg born in Mainz",
+    "c. 1440s: experiments with printing",
+    "c. 1454-1455: Gutenberg Bible completed",
+    "1455: Fust lawsuit; Gutenberg loses the workshop",
+    "1468: Gutenberg dies in Mainz",
+    "by 1500: presses in more than 200 European cities"
+  ],
+  "key_figures": [
+    "Johannes Gutenberg",
+    "Johann Fust",
+    "Peter Schöffer"
+  ],
+  "facts": [
+    {
+      "text": "Gutenberg was born in Mainz around 1400 and trained in metalworking.",
+      "source_ids": [
+        "s1"
+      ],
+      "confidence": "medium"
+    },
+    {
+      "text": "His system combined a hand mould for casting metal type, oil-based ink and an adapted screw press.",
+      "source_ids": [
+        "s1",
+        "s3"
+      ],
+      "confidence": "high"
+    },
+    {
+      "text": "The Gutenberg Bible was completed around 1454-1455; roughly 180 copies were printed.",
+      "source_ids": [
+        "s2"
+      ],
+      "confidence": "medium"
+    },
+    {
+      "text": "Fewer than fifty copies of the Gutenberg Bible are known to survive.",
+      "source_ids": [
+        "s2"
+      ],
+      "confidence": "high"
+    },
+    {
+      "text": "Financier Johann Fust sued Gutenberg in 1455 and took over much of the printing equipment.",
+      "source_ids": [
+        "s1",
+        "s2"
+      ],
+      "confidence": "high"
+    },
+    {
+      "text": "Movable type existed earlier in East Asia; the Korean Jikji was printed with metal type in 1377.",
+      "source_ids": [
+        "s4"
+      ],
+      "confidence": "high"
+    },
+    {
+      "text": "By 1500 printing presses operated in more than two hundred European cities.",
+      "source_ids": [
+        "s3"
+      ],
+      "confidence": "medium"
+    }
+  ],
+  "open_questions": [
+    "Exactly how many Bibles were printed is estimated, not recorded.",
+    "How much of the later work was Gutenberg's versus Fust and Schöffer's is debated."
+  ],
+  "sources": [
+    {
+      "id": "s1",
+      "title": "Johannes Gutenberg",
+      "url": "https://www.britannica.com/biography/Johannes-Gutenberg",
+      "publisher": "Encyclopaedia Britannica"
+    },
+    {
+      "id": "s2",
+      "title": "Gutenberg Bible",
+      "url": "https://en.wikipedia.org/wiki/Gutenberg_Bible",
+      "publisher": "Wikipedia"
+    },
+    {
+      "id": "s3",
+      "title": "Printing press",
+      "url": "https://en.wikipedia.org/wiki/Printing_press",
+      "publisher": "Wikipedia"
+    },
+    {
+      "id": "s4",
+      "title": "Jikji",
+      "url": "https://en.wikipedia.org/wiki/Jikji",
+      "publisher": "Wikipedia"
+    }
+  ]
+}

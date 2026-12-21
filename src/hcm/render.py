@@ -99,7 +99,7 @@ def render(shots: list[Shot], size: tuple[int, int], out: Path, work: Path,
     if captions:
         sub = work / "captions.srt"
         sub.write_text(srt(shots), encoding="utf-8")
-        margin = 160 if size[1] > size[0] else 60
+        margin = 70 if size[1] > size[0] else 40  # libass units (288-line canvas)
         style = f"FontSize={14 if size[1] > size[0] else 18},Outline=2,MarginV={margin}"
         vfilter = f"[0:v]subtitles='{sub.resolve()}':force_style='{style}'[v]"
     cmd += ["-filter_complex", f"{vfilter};{audio}", "-map", "[v]", "-map", "[a]",

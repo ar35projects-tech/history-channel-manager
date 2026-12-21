@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from typing import TypeVar
 
 import anthropic
@@ -19,6 +21,15 @@ BETAS = ["server-side-fallback-2026-07-01"]
 FALLBACKS = "default"
 
 _client: anthropic.Anthropic | None = None
+
+
+def llm_available() -> bool:
+    """True when Claude API credentials are configured. HCM_LLM=off forces the free path."""
+    if os.getenv("HCM_LLM", "").lower() == "off":
+        return False
+    if any(os.getenv(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE")):
+        return True
+    return (Path.home() / ".config" / "anthropic").exists()  # `ant auth login` profile
 
 
 def client() -> anthropic.Anthropic:
@@ -60,17 +71,18 @@ Use web search to gather facts from reliable sources: academic and museum sites,
 Prefer sources that cite evidence. Note where historians disagree. Never invent quotes, dates or numbers."""
 
 
+def research_request(topic: str) -> str:
+    return (
+        f"Research this topic for a 10-minute narrative documentary: {topic}\n\n"
+        "Write thorough notes: background, a dated timeline, key people, causes, the turning point, "
+        "consequences, lesser-known details that make good storytelling, disputed points, and a "
+        "numbered source list with URLs. Tag every fact with its source number."
+    )
+
+
 def research_notes(topic: str) -> str:
     """Free-form research with the web search tool. Returns notes with URLs."""
-    messages: list[dict] = [{
-        "role": "user",
-        "content": (
-            f"Research this topic for a 10-minute narrative documentary: {topic}\n\n"
-            "Write thorough notes: background, a dated timeline, key people, causes, the turning point, "
-            "consequences, lesser-known details that make good storytelling, disputed points, and a "
-            "numbered source list with URLs. Tag every fact with its source number."
-        ),
-    }]
+    messages: list[dict] = [{"role": "user", "content": research_request(topic)}]
     tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 12}]
     for _ in range(6):  # continue while the server pauses a long tool turn
         with client().beta.messages.stream(
@@ -107,6 +119,10 @@ Only state facts present in the research; flag disputed points as disputed. No f
 
 
 def write_script(research: Research) -> Script:
+    return structured(script_prompt(research), Script, system=SCRIPT_SYSTEM, effort="high")
+
+
+def script_prompt(research: Research) -> str:
     ch = channel()
     lf, reels = ch["long_form"], ch["reels"]
     words = lf["target_minutes"] * lf["words_per_minute"]
@@ -128,4 +144,24 @@ Write the script.
   on a surprising fact or question within 2 seconds, and use its own scenes (index from 0).
 - 3 title options under 70 characters, curiosity-driven but accurate, no clickbait lies.
 """
-    return structured(prompt, Script, system=SCRIPT_SYSTEM, effort="high")
+    return prompt
+
+
+def manual_prompt(stage: str, topic: str, research: Research | None = None) -> str:
+    """A self-contained prompt to paste into Claude Code or claude.ai when no API key is set.
+
+    The reply must be JSON matching the schema; save it and load it with `hcm import`.
+    """
+    if stage == "research":
+        system, body, schema = RESEARCH_SYSTEM, research_request(topic), Research
+    elif stage == "script":
+        if research is None:
+            raise ValueError("The script prompt needs research.json first.")
+        system, body, schema = SCRIPT_SYSTEM, script_prompt(research), Script
+    else:
+        raise ValueError("stage must be research or script")
+    return (
+        f"{system}\n\n{body}\n\n"
+        "Reply with ONLY a JSON object (no prose, no code fences) that validates against this JSON Schema:\n"
+        f"{json.dumps(schema.model_json_schema(), indent=1)}\n"
+    )
