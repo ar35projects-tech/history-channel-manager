@@ -99,7 +99,47 @@ def test_tts_provider_selection(monkeypatch):
     monkeypatch.delenv("HCM_TTS")
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     monkeypatch.setattr(voice, "_piper_installed", lambda: False)
+    monkeypatch.setattr(voice, "_installed", lambda m: False)
     assert isinstance(voice.provider(), voice.SilentTTS)
+
+
+def test_kokoro_is_default_free_voice(monkeypatch, tmp_path):
+    """Kokoro is picked when installed; uses a fake module so the test needs no model download."""
+    import sys
+    import types
+    import numpy as np
+    from hcm import voice
+
+    calls = {}
+
+    class FakePipeline:
+        def __init__(self, lang_code):
+            calls["lang"] = lang_code
+
+        def __call__(self, text, voice, speed, split_pattern):
+            calls.update(voice=voice, speed=speed)
+            yield text, "", np.zeros(24000, dtype=np.float32)          # 1.0 s
+            yield text, "", np.zeros(12000, dtype=np.float32)          # 0.5 s
+
+    monkeypatch.setitem(sys.modules, "kokoro", types.SimpleNamespace(KPipeline=FakePipeline))
+    monkeypatch.delenv("HCM_TTS", raising=False)
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    monkeypatch.setenv("KOKORO_VOICE", "bm_george")
+    tts = voice.provider()
+    assert isinstance(tts, voice.KokoroTTS) and calls["lang"] == "b"
+    if not __import__("shutil").which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    pytest.importorskip("soundfile")
+    d = tts.synthesize("Hello there. A second sentence.", tmp_path / "k.mp3")
+    assert abs(d - 1.5) < 0.1 and calls["voice"] == "bm_george"
+
+
+@pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="ffmpeg not installed")
+def test_add_pause_extends_audio(tmp_path):
+    from hcm import voice
+    f = tmp_path / "a.mp3"
+    base = voice.SilentTTS().synthesize("one two three four five six", f)
+    assert abs(voice.add_pause(f, 0.5) - (base + 0.5)) < 0.1
 
 
 def test_publish_dry_run_uses_hosting(monkeypatch):

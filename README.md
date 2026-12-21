@@ -18,7 +18,7 @@ hcm demo                       # full run on a bundled Gutenberg sample: images,
 ```
 
 `hcm demo` writes `projects/gutenberg-s-printing-press/renders/` with `long.mp4`, `reel0.mp4` and `thumbnail.jpg`.
-The first run downloads the free Piper voice (about 100 MB) into `assets/voices/`.
+The first run downloads the free Kokoro voice model (about 330 MB) once.
 
 ## What costs money and what doesn't
 
@@ -26,7 +26,7 @@ The first run downloads the free Piper voice (about 100 MB) into `assets/voices/
 |---|---|---|
 | Research + script | `hcm prompt` -> paste into Claude Code or claude.ai (your subscription) -> `hcm import` | Claude API (`ant auth login`), fully automatic with web search |
 | Images | Wikimedia Commons + Openverse, license-filtered, keyword ranking | Claude vision picks the best image per scene |
-| Voice | Piper, offline neural TTS (`PIPER_VOICE`) | ElevenLabs (`ELEVENLABS_API_KEY`) |
+| Voice | Kokoro, natural-sounding neural TTS on your PC (`KOKORO_VOICE`); Piper as a lighter backup | ElevenLabs (`ELEVENLABS_API_KEY`) |
 | Render, captions, thumbnail | FFmpeg + Pillow | none needed |
 | Music | YouTube Audio Library tracks in `assets/music/` | paid library |
 | YouTube upload | YouTube Data API (free quota) | none needed |
@@ -81,7 +81,7 @@ In free mode `hcm next` stops at research and prints the prompt steps; the topic
 |---|---|
 | Research, script, chapters, reels, metadata (API or free import) | done |
 | Images: Commons + Openverse, license filter, credits, ranking | done |
-| Voice: Piper (free), ElevenLabs, silent | done |
+| Voice: Kokoro (free, default), Piper, ElevenLabs, silent | done |
 | Render: Ken Burns, crossfades, captions, music bed, -14 LUFS | done |
 | Thumbnail 1280x720 | done |
 | Topic queue + `hcm next` | done |
@@ -102,7 +102,24 @@ In free mode `hcm next` stops at research and prints the prompt steps; the topic
   with Object Read & Write. Put the endpoint, bucket, key id, secret and public URL in `.env` (`MEDIA_S3_*`,
   `PUBLIC_MEDIA_BASE_URL`). `hcm publish --live` then uploads each reel before posting it.
 
+## Voice
+
+Kokoro is the default free narrator: it runs on a normal CPU, sounds close to a human reader, and its
+Apache 2.0 license allows monetized videos. Pick a voice in `.env`:
+
+| `KOKORO_VOICE` | Sound |
+|---|---|
+| `af_heart` (default) | warm US female, the most natural |
+| `am_michael`, `am_fenrir` | US male |
+| `bm_george`, `bm_fable` | British male, classic documentary feel |
+| `bf_emma` | British female |
+
+`KOKORO_SPEED` (default 0.95) sets the pace and `scene_pause_s` in `channel.yaml` the breath between scenes.
+Listen to one scene quickly with `hcm voice "<topic>"` and open `projects/<slug>/audio/long_000.mp3`.
+For an even more lifelike or cloned voice, ElevenLabs is the paid upgrade.
+
 ## Windows notes
 
 - Install ffmpeg with `winget install ffmpeg` (or `choco install ffmpeg`), then open a new terminal.
+- Optional for Kokoro: install espeak-ng (the `.msi` from its GitHub releases) so unusual names are pronounced better.
 - Activate the venv with `.venv\Scripts\activate`. Everything else is the same; CI runs the tests on Windows too.

@@ -4,11 +4,11 @@
     "How One Workshop in Mainz Changed Books Forever",
     "Gutenberg: The Inventor Who Lost Everything"
   ],
-  "hook": "Before the 1450s, a single book could take a scribe months to copy. Then a goldsmith's son in Mainz made it take days.",
+  "hook": "Before the fourteen-fifties, a single book could take a scribe months to copy. Then a goldsmith's son in Mainz made it take days.",
   "scenes": [
     {
       "index": 0,
-      "narration": "Before the 1450s, a single book could take a scribe months to copy. Then a goldsmith's son in Mainz made it take days.",
+      "narration": "Before the fourteen-fifties, a single book could take a scribe months to copy. Then a goldsmith's son in Mainz made it take days.",
       "visual_brief": "Medieval scribe at a writing desk",
       "image_queries": [
         "medieval scribe manuscript",
@@ -22,7 +22,7 @@
     },
     {
       "index": 1,
-      "narration": "His name was Johannes Gutenberg, born in Mainz around the year 1400, and he knew how to work metal.",
+      "narration": "His name was Johannes Gutenberg, born in Mainz around the year fourteen hundred, and he knew how to work metal.",
       "visual_brief": "Portrait engraving of Gutenberg",
       "image_queries": [
         "Johannes Gutenberg portrait engraving",
@@ -36,7 +36,7 @@
     },
     {
       "index": 2,
-      "narration": "Movable type was not new. In Korea, a Buddhist text called Jikji had been printed with metal type in 1377.",
+      "narration": "Movable type was not new. In Korea, a Buddhist text called Jikji had been printed with metal type in thirteen seventy-seven.",
       "visual_brief": "Pages of the Jikji",
       "image_queries": [
         "Jikji",
@@ -65,7 +65,7 @@
     },
     {
       "index": 4,
-      "narration": "Around 1455 his workshop finished a Bible in Latin. Historians estimate about one hundred and eighty copies. Fewer than fifty survive.",
+      "narration": "Around fourteen fifty-five his workshop finished a Bible in Latin. Historians estimate about one hundred and eighty copies. Fewer than fifty survive today.",
       "visual_brief": "Page of the Gutenberg Bible",
       "image_queries": [
         "Gutenberg Bible page",
@@ -79,7 +79,7 @@
     },
     {
       "index": 5,
-      "narration": "But the project was expensive. In 1455 his financier, Johann Fust, sued him and took over much of the equipment.",
+      "narration": "But the project was expensive. In fourteen fifty-five his financier, Johann Fust, sued him and took over much of the equipment.",
       "visual_brief": "Old city of Mainz",
       "image_queries": [
         "Mainz 15th century",
@@ -94,7 +94,7 @@
     },
     {
       "index": 6,
-      "narration": "Gutenberg died in 1468 without great wealth. His idea had already escaped him. By 1500, presses were running in more than two hundred European cities.",
+      "narration": "Gutenberg died in fourteen sixty-eight without great wealth. His idea had already escaped him. By fifteen hundred, presses were running in more than two hundred European cities.",
       "visual_brief": "Map of early printing spread",
       "image_queries": [
         "spread of printing Europe map",
@@ -168,7 +168,7 @@
         },
         {
           "index": 1,
-          "narration": "In Mainz, around 1455, Johannes Gutenberg finished his famous Bible.",
+          "narration": "In Mainz, around fourteen fifty-five, Johannes Gutenberg finished his famous Bible.",
           "visual_brief": "Gutenberg Bible page",
           "image_queries": [
             "Gutenberg Bible page"
@@ -194,7 +194,7 @@
         },
         {
           "index": 3,
-          "narration": "Gutenberg died in 1468 without great wealth. By 1500, presses ran in over two hundred cities.",
+          "narration": "Gutenberg died in fourteen sixty-eight without great wealth. By fifteen hundred, presses ran in over two hundred cities.",
           "visual_brief": "Map of Europe",
           "image_queries": [
             "spread of printing Europe map"

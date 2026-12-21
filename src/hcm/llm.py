@@ -114,7 +114,12 @@ def research(topic: str) -> Research:
 SCRIPT_SYSTEM = """You write narration for an original history documentary channel.
 Every video must feel authored, not templated: choose a structure that fits THIS story
 (in medias res, mystery, countdown, two perspectives, object-led, etc.) and vary openings.
-Write for the ear: short sentences, concrete images, one idea per scene.
+Write for the ear, as a skilled human narrator would speak it:
+- Mix short and longer sentences; use contractions (it's, didn't) and the occasional question to the viewer.
+- Spell out years and numbers the way they are said ("fourteen fifty-three", "about a hundred and eighty").
+- No abbreviations, symbols, brackets, URLs or lists in narration; expand names on first use.
+- Use commas and full stops to set the pace; put the key word at the end of the sentence.
+- Concrete images, one idea per scene.
 Only state facts present in the research; flag disputed points as disputed. No fabricated quotes."""
 
 

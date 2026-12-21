@@ -38,7 +38,7 @@ YouTube's Partner Program does not monetize "inauthentic content": repetitive, t
 Every stage must run end to end with free tools; paid services are optional upgrades chosen by config:
 - Research + script: Claude API when credentials exist, otherwise `hcm prompt` / `hcm import` through Claude Code or claude.ai.
 - Images: Wikimedia Commons + Openverse (free); Claude vision ranking only with an API key, keyword ranking otherwise.
-- Voice: Piper (free, offline) by default; ElevenLabs when keyed.
+- Voice: Kokoro (free, Apache 2.0, most natural on CPU) by default, Piper as backup; ElevenLabs when keyed. Narration must sound human: scripts are written for speech and each scene ends with a short pause.
 - Hosting for Instagram: any free public bucket tier (e.g. Cloudflare R2).
 `hcm demo` must always work with no keys.
 
