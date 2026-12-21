@@ -11,7 +11,8 @@ description: Use when choosing licensed images, voicing, rendering long-form and
 - `credits.txt` must list every image used; it goes into the YouTube description.
 
 ## Voice (`hcm voice`)
-- `HCM_TTS=piper` (free, offline, `PIPER_VOICE`), `elevenlabs`, or `silent` for timing tests.
+- Default free voice is Kokoro (`KOKORO_VOICE`, `KOKORO_SPEED`); `HCM_TTS=piper|elevenlabs|silent` to switch.
+- Listen to a scene or two before rendering. If a name is mispronounced, respell it phonetically in `script.json`.
 - Durations are written back to `script.json`; re-render after re-voicing.
 
 ## Render (`hcm render`)

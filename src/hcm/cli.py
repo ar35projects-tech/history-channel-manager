@@ -13,7 +13,7 @@ from . import render as rnd
 from .config import ROOT, channel, env
 from .models import ImageAsset, PublishResult, Research, Scene, Script, Stage
 from .project import Project
-from .voice import provider
+from .voice import add_pause, provider
 
 app = typer.Typer(help="History Channel Manager", no_args_is_help=True)
 
@@ -143,11 +143,13 @@ def voice(topic: str):
     p = Project.load(topic)
     s = p.read("script.json", Script)
     tts = provider()
+    pause = float(channel().get("scene_pause_s", 0.5))
     total = 0.0
     for set_name, scenes in _scene_sets(s).items():
         for sc in scenes:
             out = p.path / "audio" / f"{set_name}_{sc.index:03}.mp3"
-            sc.duration_s = tts.synthesize(sc.narration, out) + 0.4  # small breath between scenes
+            tts.synthesize(sc.narration, out)
+            sc.duration_s = add_pause(out, pause)  # breath between scenes, baked into the audio
             total += sc.duration_s if set_name == "long" else 0
     p.save("script.json", s)
     p.set_stage(Stage.VOICED, f"long form {total / 60:.1f} min, voice={type(tts).__name__}")

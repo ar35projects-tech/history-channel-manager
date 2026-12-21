@@ -19,5 +19,6 @@ music:
   dir: assets/music            # only tracks licensed for monetized use
   volume_db: -22
 captions: true
+scene_pause_s: 0.5             # silence after each scene so narration breathes
 crossfade_s: 0.6              # seconds of dissolve between scenes; 0 for hard cuts
 require_review: true           # keep true: needed for monetization quality

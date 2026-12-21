@@ -90,6 +90,50 @@ class PiperTTS(TTSProvider):
         return probe_duration(out)
 
 
+class KokoroTTS(TTSProvider):
+    """Free, natural-sounding neural TTS (Kokoro-82M, Apache 2.0: fine for monetized videos).
+
+    Runs on a normal CPU faster than real time. `pip install -e ".[free]"`; the model
+    (about 330 MB) downloads once from Hugging Face on first use.
+    Voices: af_heart (warm, most natural), af_bella, am_michael, am_fenrir (US);
+    bf_emma, bm_george, bm_fable (UK). Set KOKORO_VOICE; KOKORO_SPEED (default 0.95).
+    """
+
+    SAMPLE_RATE = 24000
+
+    def __init__(self) -> None:
+        from kokoro import KPipeline
+
+        self.voice = env("KOKORO_VOICE", "af_heart")
+        self.speed = float(env("KOKORO_SPEED", "0.95"))
+        # first letter of the voice name is the language: a = US English, b = UK English, ...
+        self.pipeline = KPipeline(lang_code=self.voice[0])
+
+    def synthesize(self, text: str, out: Path) -> float:
+        import numpy as np
+        import soundfile as sf
+
+        chunks = [audio for _, _, audio in self.pipeline(text, voice=self.voice, speed=self.speed,
+                                                          split_pattern=r"\n+")]
+        if not chunks:
+            raise RuntimeError(f"Kokoro produced no audio for: {text[:60]!r}")
+        audio = np.concatenate([np.asarray(c, dtype=np.float32) for c in chunks])
+        wav_path = out.with_suffix(".wav")
+        sf.write(str(wav_path), audio, self.SAMPLE_RATE)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav_path),
+                        "-c:a", "libmp3lame", "-q:a", "2", str(out)], check=True)
+        wav_path.unlink(missing_ok=True)
+        return probe_duration(out)
+
+
+def _installed(module: str) -> bool:
+    try:
+        __import__(module)
+        return True
+    except ImportError:
+        return False
+
+
 def _piper_installed() -> bool:
     try:
         import piper_tts  # noqa: F401
@@ -99,10 +143,27 @@ def _piper_installed() -> bool:
 
 
 def provider() -> TTSProvider:
-    """HCM_TTS=elevenlabs|piper|silent. Default: ElevenLabs if keyed, else free Piper, else silent."""
+    """HCM_TTS=elevenlabs|kokoro|piper|silent.
+
+    Default order: ElevenLabs if keyed, else Kokoro (free, most natural), else Piper, else silent.
+    """
     choice = (env("HCM_TTS") or "").lower()
     if choice == "elevenlabs" or (not choice and env("ELEVENLABS_API_KEY")):
         return ElevenLabsTTS()
+    if choice == "kokoro" or (not choice and _installed("kokoro")):
+        return KokoroTTS()
     if choice == "piper" or (not choice and _piper_installed()):
         return PiperTTS()
     return SilentTTS()
+
+
+def add_pause(path: Path, seconds: float) -> float:
+    """Append silence so each scene ends with a natural breath, and the audio length matches
+    the picture length exactly (otherwise narration drifts ahead of the visuals)."""
+    if seconds <= 0:
+        return probe_duration(path)
+    tmp = path.with_name(path.stem + ".pad" + path.suffix)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path),
+                    "-af", f"apad=pad_dur={seconds}", "-c:a", "libmp3lame", "-q:a", "2", str(tmp)], check=True)
+    tmp.replace(path)
+    return probe_duration(path)
