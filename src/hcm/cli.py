@@ -201,7 +201,8 @@ def render(topic: str, only: str = typer.Option("", help="long, reel0, reel1 ...
                 typer.echo(f"still: {out}")
             continue
         out = rnd.render(shots, size, p.path / "renders" / f"{set_name}.mp4", p.path / "work" / set_name,
-                         music=music, music_db=ch["music"]["volume_db"], captions=ch["captions"])
+                         music=music, music_db=ch["music"]["volume_db"], captions=ch["captions"],
+                         crossfade=float(ch.get("crossfade_s", 0.6)))
         typer.echo(f"rendered {out}")
         if set_name == "long":
             thumbnail(topic, title=0, text="")
@@ -320,17 +321,24 @@ def publish(topic: str, title: int = 0, publish_at: str = typer.Option(None, hel
     results.append(youtube.upload(renders / "long.mp4", s.title_options[title], _description(p, s), s.tags,
                                   thumbnail=renders / "thumbnail.jpg", publish_at=publish_at,
                                   synthetic_media=synthetic_media, dry_run=not live))
+    from .publish import hosting
     base = env("PUBLIC_MEDIA_BASE_URL")
     for i, reel in enumerate(s.reels):
         file = renders / f"reel{i}.mp4"
         caption = f"{reel.caption}\n\n" + " ".join(f"#{h.lstrip('#')}" for h in reel.hashtags)
         results.append(youtube.upload(file, f"{reel.hook[:90]} #shorts", caption, s.tags,
                                       synthetic_media=synthetic_media, dry_run=not live))
-        if base:
-            results.append(instagram.publish_reel(f"{base.rstrip('/')}/{p.path.name}/reel{i}.mp4", caption,
-                                                  dry_run=not live))
+        key = f"{p.path.name}/reel{i}.mp4"
+        if hosting.configured():
+            url = hosting.upload(file, key, dry_run=not live)
+            typer.echo(f"{'uploaded' if live else 'would upload'} {file.name} -> {url}")
+        elif base:
+            url = f"{base.rstrip('/')}/{key}"
+            typer.echo(f"Using {url}; upload the file there yourself (no MEDIA_S3_* settings).")
         else:
-            typer.echo("PUBLIC_MEDIA_BASE_URL not set: skipping Instagram (it needs a public video URL).")
+            typer.echo("No public hosting set up: skipping Instagram (it needs a public video URL). See README.")
+            continue
+        results.append(instagram.publish_reel(url, caption, dry_run=not live))
     p.save("publish.json", results)
     for r in results:
         typer.echo(f"{r.platform}: {r.status} {r.url}")
@@ -359,7 +367,7 @@ def status():
     """List projects and their stage."""
     from .config import PROJECTS_DIR
     for meta in sorted(PROJECTS_DIR.glob("*/project.json")):
-        m = json.loads(meta.read_text())
+        m = json.loads(meta.read_text(encoding="utf-8"))
         typer.echo(f"{m['stage']:<16} {m['topic']}")
 
 

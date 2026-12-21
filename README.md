@@ -1,5 +1,7 @@
 # History Channel Manager (hcm)
 
+![tests](https://github.com/ar35projects-tech/history-channel-manager/actions/workflows/tests.yml/badge.svg)
+
 Topic in, researched and narrated history videos out: a 16:9 long-form YouTube video plus vertical reels,
 with sourced facts, licensed images and credits, ready for review and then publishing to YouTube and Instagram.
 The full spec and build plan is in [MASTER_PROMPT.md](MASTER_PROMPT.md).
@@ -11,7 +13,7 @@ The full spec and build plan is in [MASTER_PROMPT.md](MASTER_PROMPT.md).
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[dev,free]"
 cp .env.example .env
-pytest -q                      # 23 tests, includes a tiny real render
+pytest -q                      # includes small real renders
 hcm demo                       # full run on a bundled Gutenberg sample: images, voice, render, thumbnail
 ```
 
@@ -80,12 +82,13 @@ In free mode `hcm next` stops at research and prints the prompt steps; the topic
 | Research, script, chapters, reels, metadata (API or free import) | done |
 | Images: Commons + Openverse, license filter, credits, ranking | done |
 | Voice: Piper (free), ElevenLabs, silent | done |
-| Render: Ken Burns, fades, captions, music bed, -14 LUFS | done (crossfades are a TODO) |
+| Render: Ken Burns, crossfades, captions, music bed, -14 LUFS | done |
 | Thumbnail 1280x720 | done |
 | Topic queue + `hcm next` | done |
 | YouTube upload, schedule, thumbnail, synthetic-media flag | done, dry run by default, needs your Google project |
-| Instagram Reels | done, needs a public URL for the file (`PUBLIC_MEDIA_BASE_URL`) |
-| Auto-upload to R2/S3, dashboard, analytics | next |
+| Instagram Reels + auto-upload to Cloudflare R2 / any S3 bucket | done, dry run by default |
+| Tests on Windows and Linux (GitHub Actions) | done |
+| Dashboard, analytics | next |
 
 ## Accounts (only for publishing)
 
@@ -94,3 +97,12 @@ In free mode `hcm next` stops at research and prints the prompt steps; the topic
   the API compliance audit early.
 - **Instagram**: Business or Creator account, a Meta developer app with Instagram API and
   `instagram_business_content_publish`, long-lived token in `.env`.
+- **Free video hosting for Instagram (Cloudflare R2)**: Instagram fetches the reel from a public URL.
+  In the Cloudflare dashboard create an R2 bucket, turn on its public `r2.dev` URL, and create an R2 API token
+  with Object Read & Write. Put the endpoint, bucket, key id, secret and public URL in `.env` (`MEDIA_S3_*`,
+  `PUBLIC_MEDIA_BASE_URL`). `hcm publish --live` then uploads each reel before posting it.
+
+## Windows notes
+
+- Install ffmpeg with `winget install ffmpeg` (or `choco install ffmpeg`), then open a new terminal.
+- Activate the venv with `.venv\Scripts\activate`. Everything else is the same; CI runs the tests on Windows too.

@@ -58,3 +58,31 @@ def test_render_small(tmp_path):
     out = rnd.render(shots, (480, 270), tmp_path / "out.mp4", tmp_path / "work", captions=True)
     from hcm.voice import probe_duration
     assert 2.5 < probe_duration(out) < 3.6
+
+
+def test_xfade_chain_keeps_total_length():
+    chain = rnd.xfade_chain([2.0, 3.0, 1.5], 0.5)
+    assert "offset=2.000[x1]" in chain and "offset=5.000[vx]" in chain
+
+
+def test_concat_line_is_portable(tmp_path):
+    line = rnd._concat_line(tmp_path / "it's here.mp3")
+    assert line.startswith("file '/") or line.startswith("file '")
+    assert "\\" not in line.replace("'\\''", "")
+
+
+@pytest.mark.skipif(not rnd.ffmpeg_available(), reason="ffmpeg not installed")
+def test_render_crossfade_matches_narration(tmp_path):
+    from hcm.voice import SilentTTS, probe_duration
+    work = tmp_path / "dir with space"
+    work.mkdir()
+    shots = []
+    for i, color in enumerate([(120, 80, 40), (40, 80, 120), (80, 120, 40)]):
+        im = work / f"{i}.jpg"
+        Image.new("RGB", (1200, 800), color).save(im)
+        audio = work / f"{i}.mp3"
+        dur = SilentTTS().synthesize("a few words here for timing", audio)
+        shots.append(rnd.Shot(im, audio, dur, "a few words here for timing"))
+    out = rnd.render(shots, (320, 180), work / "out.mp4", work / "w", crossfade=0.5)
+    expected = sum(s.duration for s in shots)
+    assert abs(probe_duration(out) - expected) < 0.25

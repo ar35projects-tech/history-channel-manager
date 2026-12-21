@@ -100,3 +100,23 @@ def test_tts_provider_selection(monkeypatch):
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     monkeypatch.setattr(voice, "_piper_installed", lambda: False)
     assert isinstance(voice.provider(), voice.SilentTTS)
+
+
+def test_publish_dry_run_uses_hosting(monkeypatch):
+    from typer.testing import CliRunner
+    from hcm.cli import app
+    from hcm.models import Stage
+    from hcm.project import Project
+    for k, v in {"MEDIA_S3_ENDPOINT": "https://acc.r2.cloudflarestorage.com", "MEDIA_S3_BUCKET": "b",
+                 "MEDIA_S3_KEY_ID": "k", "MEDIA_S3_SECRET": "s",
+                 "PUBLIC_MEDIA_BASE_URL": "https://pub-x.r2.dev"}.items():
+        monkeypatch.setenv(k, v)
+    runner = CliRunner()
+    assert runner.invoke(app, ["import", "Gutenberg", "script", str(SAMPLES / "gutenberg.script.json")]).exit_code == 0
+    p = Project.load("Gutenberg")
+    p.set_stage(Stage.APPROVED)
+    r = runner.invoke(app, ["publish", "Gutenberg"])
+    assert r.exit_code == 0, r.output
+    assert "would upload reel0.mp4 -> https://pub-x.r2.dev/gutenberg/reel0.mp4" in r.output
+    results = json.loads((p.path / "publish.json").read_text())
+    assert {x["platform"] for x in results} == {"youtube", "instagram"}
