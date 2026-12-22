@@ -184,12 +184,10 @@ def images(topic: str):
         typer.echo("Note: WIKIMEDIA_CONTACT is empty in .env, so Wikimedia Commons (the best source for history "
                    "pictures) is skipped; Wikimedia blocks tools that don't give a contact. Add your email there "
                    "for much better pictures. Using Openverse only for now.")
-    context = p.topic
+    context = _image_context(p)
     era = None
     if (p.path / "research.json").exists():
-        r = p.read("research.json", Research)
-        context += " " + " ".join(r.key_figures)
-        era = img.era_end(r.timeline)  # pictures taken long after this are modern photos, not history
+        era = img.era_end(p.read("research.json", Research).timeline)  # pictures taken long after this are modern photos, not history
     img.start_run(p.path / "work" / "search_cache.json")
     used: set[str] = set()
     chosen: list[ImageAsset] = []
@@ -250,34 +248,53 @@ def _title_card(text: str, size: tuple[int, int], out: Path) -> Path:
     return out
 
 
+def _image_context(p: Project) -> str:
+    """Topic plus key figures: words that make a picture relevant to this video."""
+    context = p.topic
+    if (p.path / "research.json").exists():
+        context += " " + " ".join(p.read("research.json", Research).key_figures)
+    return context
+
+
 def _shots(p: Project, s: Script, set_name: str, size: tuple[int, int]) -> list[rnd.Shot]:
     assets = {a.scene_key: a for a in p.read_list("images.json", ImageAsset)} \
         if (p.path / "images.json").exists() else {}
+    assets = {k: a for k, a in assets.items() if Path(a.local_path).exists()}
     scenes = _scene_sets(s)[set_name]
-    own = [Path(a.local_path) for k, a in assets.items() if k.startswith(f"{set_name}:") and Path(a.local_path).exists()]
-    pool = own or [Path(a.local_path) for a in assets.values() if Path(a.local_path).exists()]
+    own_set = [a for k, a in assets.items() if k.startswith(f"{set_name}:")]
+    pool = own_set or list(assets.values())
+    context = _image_context(p)
+
     def own_image(sc: Scene) -> Path | None:
         a = assets.get(f"{set_name}:{sc.index}")
-        return Path(a.local_path) if a and Path(a.local_path).exists() else None
+        return Path(a.local_path) if a else None
 
-    shots, last_image, turn = [], None, 0
+    def borrow(sc: Scene, avoid: set[Path]) -> Path | None:
+        """The picture from this video that fits this line best, never one that contradicts it
+        (another culture, a plain cover) and never one that only shares the word 'map'."""
+        scored = []
+        for a in pool:
+            f = img.fit(sc, a, context, narration=True)
+            if f is not None:
+                scored.append((Path(a.local_path) not in avoid, f, Path(a.local_path)))
+        return max(scored)[2] if scored else None
+
+    shots, shown, last_image = [], {}, None
     for pos, sc in enumerate(scenes):
-        mine = own_image(sc)
-        if mine:
-            image = last_image = mine
-        elif pool:
-            # borrow another picture from this video: not the one just shown, not the next scene's own
+        image = own_image(sc)
+        if image is None and pool:
             upcoming = own_image(scenes[pos + 1]) if pos + 1 < len(scenes) else None
-            options = ([x for x in pool if x not in (last_image, upcoming)]
-                       or [x for x in pool if x != last_image] or pool)
-            image = last_image = options[turn % len(options)]
-            turn += 1
-        else:
-            # no pictures at all: a readable card, never an empty frame
+            image = borrow(sc, {x for x in (last_image, upcoming) if x})
+        if image is None:
+            # nothing fits this line: a readable card is better than a misleading picture
             card_text = sc.on_screen_text or (s.title_options[0] if sc.index == 0 else sc.visual_brief)
             image = _title_card(card_text, size, p.path / "work" / f"card_{set_name}_{sc.index}.png")
+        # a picture already shown in this video comes back as a close-up of a different part
+        detail = shown.get(image, -1) + 1
+        shown[image] = detail
+        last_image = image
         shots.append(rnd.Shot(image=image, audio=p.path / "audio" / f"{set_name}_{sc.index:03}.mp3",
-                              duration=sc.duration_s or 4.0, caption=sc.narration))
+                              duration=sc.duration_s or 4.0, caption=sc.narration, detail=detail))
     return shots
 
 

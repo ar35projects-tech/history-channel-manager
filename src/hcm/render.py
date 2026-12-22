@@ -18,6 +18,7 @@ class Shot:
     audio: Path
     duration: float
     caption: str
+    detail: int = 0  # >0: show a close-up of part of the picture (a picture shown twice looks different)
 
 
 def motion(index: int, frames: int, w: int, h: int, fx: float = 0.5, fy: float = 0.5,
@@ -63,7 +64,27 @@ def find_focus(image: Path) -> tuple[float, float]:
     return 0.5, (0.35 if ih > iw else 0.5)
 
 
-def framing(image: Path, w2: int, h2: int) -> tuple[str, float, float, bool]:
+# Where close-ups look, in turn: around the main subject first, then other parts of the picture
+_DETAIL_SPOTS = [(0.3, 0.35), (0.7, 0.65), (0.7, 0.35), (0.3, 0.65)]
+
+
+def detail_crop(image: Path, w2: int, h2: int, n: int) -> tuple[str, int, int, float, float]:
+    """A close-up: a region of the picture with the video's shape, about 60% of the largest that fits.
+    Returns the crop filter, its size, and the focus inside it."""
+    from PIL import Image
+    with Image.open(image) as im:
+        iw, ih = im.size
+    target = w2 / h2
+    cw, ch = (ih * target, ih) if iw / ih > target else (iw, iw / target)
+    cw, ch = round(cw * 0.6), round(ch * 0.6)
+    fx, fy = find_focus(image)
+    sx, sy = (fx, fy) if n == 1 else _DETAIL_SPOTS[(n - 2) % len(_DETAIL_SPOTS)]
+    x = min(max(0, round(sx * iw - cw / 2)), iw - cw)
+    y = min(max(0, round(sy * ih - ch / 2)), ih - ch)
+    return f"crop={cw}:{ch}:{x}:{y}", cw, ch, 0.5, 0.5
+
+
+def framing(image: Path, w2: int, h2: int, detail: int = 0) -> tuple[str, float, float, bool]:
     """Filters that fill a w2 x h2 canvas from the picture, plus the focus inside that canvas.
 
     - Similar shape: crop to fill, keeping the focus point (e.g. a face) in the frame.
@@ -71,6 +92,9 @@ def framing(image: Path, w2: int, h2: int) -> tuple[str, float, float, bool]:
       over a blurred, darkened copy of itself, so nothing important is cut off.
     """
     from PIL import Image
+    if detail:
+        crop, cw, ch, fx, fy = detail_crop(image, w2, h2, detail)
+        return f"{crop},scale={w2}:{h2}", fx, fy, False
     with Image.open(image) as im:
         iw, ih = im.size
     mismatch = max((iw / ih) / (w2 / h2), (w2 / h2) / (iw / ih))
@@ -99,7 +123,7 @@ def clip_cmd(shot: Shot, index: int, size: tuple[int, int], out: Path,
     length = length or shot.duration
     frames = max(1, round(length * FPS))
     # oversample 2x so zoompan moves smoothly
-    base, fx, fy, fitted = framing(shot.image, w * 2, h * 2)
+    base, fx, fy, fitted = framing(shot.image, w * 2, h * 2, shot.detail)
     filters = [base, motion(index, frames, w, h, fx, fy, zoom_only=fitted)]
     if fade_in:
         filters.append(f"fade=t=in:st=0:d={FADE}")

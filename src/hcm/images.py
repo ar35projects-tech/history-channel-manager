@@ -18,7 +18,10 @@ from .models import ImageAsset, Scene
 
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 MIN_WIDTH = 800
-DOWNLOAD_WIDTH = 2560  # big enough for 2x-oversampled 1080p zooms, far smaller than many originals
+# Wikimedia only serves a few standard thumbnail widths quickly (…, 500, 960, 1280, 1920, 3840); other widths
+# have to be made on request and get rate-limited (HTTP 429), which made whole runs lose their Commons pictures.
+DOWNLOAD_WIDTH = 1920
+RANK_THUMB_WIDTH = 500
 
 
 def _headers() -> dict:
@@ -127,7 +130,7 @@ def search_commons(query: str, limit: int = 12) -> list[ImageAsset]:
                              _strip_html(meta.get("ObjectName", {}).get("value", ""))])
         # a resized copy downloads fast and reliably; the original can be 50+ MB
         big = info.get("thumburl") if info.get("width", 0) > DOWNLOAD_WIDTH else info["url"]
-        small = (info.get("thumburl") or info["url"]).replace(f"/{DOWNLOAD_WIDTH}px-", "/640px-")
+        small = (info.get("thumburl") or info["url"]).replace(f"/{DOWNLOAD_WIDTH}px-", f"/{RANK_THUMB_WIDTH}px-")
         out.append(ImageAsset(
             scene_key="", title=title, page_url=info.get("descriptionurl", ""),
             file_url=big or info["url"], license=lic, author=author,
@@ -187,7 +190,7 @@ def search_all(query: str, enough: int = 6) -> list[ImageAsset]:
     for search in sources:
         if len(found) >= enough:
             break
-        key = f"{search.__name__}:{query}"
+        key = f"v2:{search.__name__}:{query}"  # v2: standard thumbnail sizes
         if key in _cache:
             found += [ImageAsset.model_validate(x) for x in _cache[key]]
             continue
@@ -250,6 +253,56 @@ def _words(text: str) -> set[str]:
     return {w for w in _WORD.findall(text.lower()) if w not in _STOP and len(w) > 2}
 
 
+# Words that describe the kind of picture, not its subject: sharing only these is not a match.
+_GENERIC = {"map", "maps", "page", "pages", "portrait", "engraving", "woodcut", "painting", "photo", "photograph",
+            "picture", "image", "view", "illustration", "drawing", "print", "detail", "century", "th", "old",
+            "historical", "history", "early", "late", "famous", "first", "great", "spread", "people", "man",
+            "men", "woman", "city", "town", "world", "europe", "european", "medieval", "ancient"}
+# Parts of a book that are usually blank or plain: wrong for a scene unless it asks for them.
+_BOOK_PARTS = {"binding", "cover", "covers", "endpaper", "endpapers", "flyleaf", "pastedown", "spine", "blank",
+               "boards", "clasp", "clasps"}
+MIN_LLM_SCORE = 4.0
+
+
+def scene_words(scene: Scene, narration: bool = False) -> set[str]:
+    return _words(" ".join(scene.image_queries) + " " + scene.visual_brief + (" " + scene.narration if narration else ""))
+
+
+def core_words(scene: Scene, context: str = "") -> set[str]:
+    """The subject words a picture must share with the scene or topic to count as a match."""
+    return (scene_words(scene) | _words(context)) - _GENERIC
+
+
+def fit(scene: Scene, c: ImageAsset, context: str = "", narration: bool = False) -> float | None:
+    """How well a picture fits a scene, or None if it doesn't fit at all.
+
+    None means: it shares no subject word with the scene or topic (a weak match, like a weather map
+    for a scene about the spread of printing), it shows another region or culture than the scene
+    (Korean type over a line about a Latin Bible), or it's a plain book cover the scene didn't ask for.
+    """
+    wanted = scene_words(scene, narration)
+    topic = _words(context) - wanted
+    text = _words(c.title + " " + c.keywords)
+    if not text & core_words(scene, context):
+        return None
+    if _clashes(wanted | topic, text):
+        return None
+    if text & _BOOK_PARTS and not wanted & _BOOK_PARTS:
+        return None
+    return 2.0 * len(wanted & text) + 1.0 * len(topic & text)
+
+
+def looks_blank(path: Path) -> bool:
+    """True for a nearly empty picture: a blank page, plain endpaper or cover with almost no detail."""
+    from PIL import Image, ImageFilter, ImageStat
+    with Image.open(path) as im:
+        g = im.convert("L")
+        g.thumbnail((256, 256))
+    edges = g.filter(ImageFilter.FIND_EDGES)
+    busy = sum(edges.histogram()[40:]) / max(1, g.width * g.height)
+    return busy < 0.02 and ImageStat.Stat(g).stddev[0] < 30
+
+
 def heuristic_rank(scene: Scene, candidates: list[ImageAsset], context: str = "") -> ImageAsset | None:
     """Free ranking without an LLM.
 
@@ -285,7 +338,7 @@ _REGIONS = [
     {"china", "chinese", "ming", "qing", "tang", "song"}, {"japan", "japanese", "edo"},
     {"korea", "korean", "joseon", "goryeo"}, {"india", "indian", "mughal"},
     {"europe", "european", "german", "germany", "mainz", "france", "french", "italy", "italian",
-     "england", "english", "medieval", "renaissance"},
+     "england", "english", "medieval", "renaissance", "latin", "gothic", "holy", "roman"},
     {"egypt", "egyptian", "pharaoh"}, {"aztec", "maya", "inca", "mesoamerican"},
     {"islamic", "ottoman", "persian", "arabic"},
 ]
@@ -333,6 +386,8 @@ def rank(scene: Scene, candidates: list[ImageAsset]) -> ImageAsset | None:
     ranking = structured_messages(content)
     if ranking.all_unsuitable or not (0 <= ranking.best.candidate_number < len(candidates)):
         return None
+    if ranking.best.score < MIN_LLM_SCORE:  # a weak match misleads more than a reused relevant picture
+        return None
     chosen = candidates[ranking.best.candidate_number].model_copy()
     chosen.score, chosen.reason = ranking.best.score, ranking.best.reason
     return chosen
@@ -365,16 +420,21 @@ def download(asset: ImageAsset, folder: Path) -> ImageAsset:
             with httpx.stream("GET", asset.file_url, headers=_headers(), timeout=45, follow_redirects=True) as r:
                 if r.status_code in (429, 502, 503, 504):
                     _download_failures[host] = _download_failures.get(host, 0) + 1
-                    if _download_failures[host] >= 3:
+                    if _download_failures[host] >= 6:  # six failures in a row: the site is down for us
                         _disabled.add(host)
                         print(f"  {host} keeps failing (HTTP {r.status_code}); skipping it for this run")
+                    wait = r.headers.get("Retry-After", "")
+                    time.sleep(min(10.0, float(wait)) if wait.isdigit() else 2.0)
                 r.raise_for_status()
+                _download_failures[host] = 0
                 with open(tmp, "wb") as f:
                     for chunk in r.iter_bytes():
                         f.write(chunk)
             from PIL import Image
             with Image.open(tmp) as im:  # make sure it's a real picture, not an error page
                 im.verify()
+            if looks_blank(tmp):
+                raise ValueError("picture is nearly blank (an empty page, a plain cover or endpaper)")
             tmp.replace(path)
         finally:
             tmp.unlink(missing_ok=True)
@@ -405,8 +465,7 @@ def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str],
         found: dict[str, ImageAsset] = {}
         for q in queries:
             for c in search_all(q):
-                why = unsuitable(c, era)
-                if why:
+                if unsuitable(c, era) or fit(scene, c, context) is None:
                     continue
                 found.setdefault(c.file_url, c)
             if sum(1 for c in found.values() if not _is_used(c, used)) >= 8:
