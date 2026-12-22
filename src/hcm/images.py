@@ -256,7 +256,7 @@ def _words(text: str) -> set[str]:
 # Words that describe the kind of picture, not its subject: sharing only these is not a match.
 _GENERIC = {"map", "maps", "page", "pages", "portrait", "engraving", "woodcut", "painting", "photo", "photograph",
             "picture", "image", "view", "illustration", "drawing", "print", "detail", "century", "th", "old",
-            "historical", "history", "early", "late", "famous", "first", "great", "spread", "people", "man",
+            "historical", "history", "early", "late", "famous", "first", "great", "people", "man",
             "men", "woman", "city", "town", "world", "europe", "european", "medieval", "ancient"}
 # Parts of a book that are usually blank or plain: wrong for a scene unless it asks for them.
 _BOOK_PARTS = {"binding", "cover", "covers", "endpaper", "endpapers", "flyleaf", "pastedown", "spine", "blank",
@@ -273,23 +273,55 @@ def core_words(scene: Scene, context: str = "") -> set[str]:
     return (scene_words(scene) | _words(context)) - _GENERIC
 
 
-def fit(scene: Scene, c: ImageAsset, context: str = "", narration: bool = False) -> float | None:
-    """How well a picture fits a scene, or None if it doesn't fit at all.
+def _regions(words: set[str]) -> set[int]:
+    return {i for i, g in enumerate(_REGIONS) if g & words}
 
-    None means: it shares no subject word with the scene or topic (a weak match, like a weather map
-    for a scene about the spread of printing), it shows another region or culture than the scene
-    (Korean type over a line about a Latin Bible), or it's a plain book cover the scene didn't ask for.
+
+def why_not(scene: Scene, c: ImageAsset, context: str = "", home: str = "", narration: bool = False,
+            strict: bool = True) -> str:
+    """Why a picture doesn't fit a scene ('' if it does).
+
+    - It must share a subject word with the scene or topic (a weather map shares only "map").
+    - If the scene asks for something beyond the topic's own name ("Bible", "Jikji", "incunabula"),
+      the picture must show that too: a Gutenberg monument relief is not "his famous Bible".
+    - If the line is about another culture than the topic's home (Korea in a story set in Mainz),
+      the picture must show that culture. A picture may name several places (the Jikji is kept in
+      Paris), so a mismatch only counts when it shares none of the line's places.
+    - A plain book cover or binding only fits a scene that asks for one.
+    `context` is the topic and key people; `home` is the research summary, which says where the story is set.
+    strict=False (for filling a gap with a picture already in the video) drops the second rule, so a
+    close-up of Gutenberg's portrait may stand in for "his famous Bible", which doesn't contradict it.
     """
     wanted = scene_words(scene, narration)
     topic = _words(context) - wanted
     text = _words(c.title + " " + c.keywords)
     if not text & core_words(scene, context):
-        return None
-    if _clashes(wanted | topic, text):
-        return None
+        return "shares no subject word with the scene or topic"
+    specific = scene_words(scene) - _words(context) - _GENERIC - _STOP
+    if strict and specific and not text & specific:
+        return f"shares only the topic's name, none of {sorted(specific)[:6]}"
+    line_r = _regions(scene_words(scene, narration=True))
+    pic_r = _regions(text)
+    home_r = _regions(_words(home + " " + context))
+    foreign = line_r - home_r if home_r else set()  # unknown home: can't tell what's foreign
+    if foreign and not pic_r & foreign:
+        return "the line is about " + "/".join(sorted(next(iter(_REGIONS[i])) for i in foreign)) + \
+            " but the picture isn't"
+    if line_r and pic_r and not pic_r & line_r:
+        return "shows another region or culture than the line"
     if text & _BOOK_PARTS and not wanted & _BOOK_PARTS:
+        return "a book cover or binding, not a page"
+    return ""
+
+
+def fit(scene: Scene, c: ImageAsset, context: str = "", narration: bool = False, home: str = "",
+        strict: bool = True) -> float | None:
+    """How well a picture fits a scene (higher is better), or None if it doesn't fit (see why_not)."""
+    if why_not(scene, c, context, home, narration, strict):
         return None
-    return 2.0 * len(wanted & text) + 1.0 * len(topic & text)
+    wanted = scene_words(scene, narration)
+    text = _words(c.title + " " + c.keywords)
+    return 2.0 * len(wanted & text) + 1.0 * len(_words(context) - wanted & text)
 
 
 def looks_blank(path: Path) -> bool:
@@ -297,10 +329,10 @@ def looks_blank(path: Path) -> bool:
     from PIL import Image, ImageFilter, ImageStat
     with Image.open(path) as im:
         g = im.convert("L")
-        g.thumbnail((256, 256))
+        g.thumbnail((512, 512))
     edges = g.filter(ImageFilter.FIND_EDGES)
     busy = sum(edges.histogram()[40:]) / max(1, g.width * g.height)
-    return busy < 0.02 and ImageStat.Stat(g).stddev[0] < 30
+    return busy < 0.01 and ImageStat.Stat(g).stddev[0] < 25
 
 
 def heuristic_rank(scene: Scene, candidates: list[ImageAsset], context: str = "") -> ImageAsset | None:
@@ -338,18 +370,18 @@ _REGIONS = [
     {"china", "chinese", "ming", "qing", "tang", "song"}, {"japan", "japanese", "edo"},
     {"korea", "korean", "joseon", "goryeo"}, {"india", "indian", "mughal"},
     {"europe", "european", "german", "germany", "mainz", "france", "french", "italy", "italian",
-     "england", "english", "medieval", "renaissance", "latin", "gothic", "holy", "roman"},
+     "england", "english", "medieval", "renaissance", "latin", "gothic"},
     {"egypt", "egyptian", "pharaoh"}, {"aztec", "maya", "inca", "mesoamerican"},
     {"islamic", "ottoman", "persian", "arabic"},
 ]
 
 
 def _clashes(wanted: set[str], have: set[str]) -> set[str]:
-    out = set()
-    for group in _REGIONS:
-        if group & have and not group & wanted and any(g & wanted for g in _REGIONS if g is not group):
-            out |= group & have
-    return out
+    """Region words in the picture when it names places but none of the scene's (else empty)."""
+    want_r, have_r = _regions(wanted), _regions(have)
+    if want_r and have_r and not want_r & have_r:
+        return set().union(*(_REGIONS[i] & have for i in have_r))
+    return set()
 
 
 class _Pick(BaseModel):
@@ -451,7 +483,7 @@ def _title_key(c: ImageAsset) -> str:
 
 def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str],
                    fallback_queries: list[str] | None = None, context: str = "",
-                   era: int | None = None) -> ImageAsset | None:
+                   era: int | None = None, home: str = "", log: list | None = None) -> ImageAsset | None:
     """Best licensed image for a scene.
 
     Pass 1 looks for a picture not used anywhere else in this project, first with the scene's own
@@ -465,7 +497,10 @@ def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str],
         found: dict[str, ImageAsset] = {}
         for q in queries:
             for c in search_all(q):
-                if unsuitable(c, era) or fit(scene, c, context) is None:
+                why = unsuitable(c, era) or why_not(scene, c, context, home)
+                if why:
+                    if log is not None and c.file_url not in found:
+                        log.append({"title": c.title, "skipped": why})
                     continue
                 found.setdefault(c.file_url, c)
             if sum(1 for c in found.values() if not _is_used(c, used)) >= 8:
@@ -484,10 +519,14 @@ def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str],
                     asset = download(best, folder)
                 except Exception as e:  # network error, bad file: try the next candidate
                     print(f"  download failed for {best.title}: {e}")
+                    if log is not None:
+                        log.append({"title": best.title, "skipped": f"download: {e}"})
                     continue
                 if not allow_reuse and asset.content_hash and asset.content_hash in used:
                     continue  # identical file already used under another link
                 asset.scene_key = scene_key
+                if log is not None:
+                    log.append({"title": asset.title, "picked": f"score {asset.score}", "reuse": allow_reuse})
                 used.update(k for k in (asset.file_url, _title_key(asset), asset.content_hash) if k)
                 return asset
     return None

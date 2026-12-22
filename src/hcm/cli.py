@@ -189,6 +189,8 @@ def images(topic: str):
     if (p.path / "research.json").exists():
         era = img.era_end(p.read("research.json", Research).timeline)  # pictures taken long after this are modern photos, not history
     img.start_run(p.path / "work" / "search_cache.json")
+    home = _image_home(p)
+    log: dict[str, list] = {}  # why each picture was picked or skipped, per scene
     used: set[str] = set()
     chosen: list[ImageAsset] = []
     missing: list[str] = []
@@ -197,7 +199,7 @@ def images(topic: str):
             key = f"{set_name}:{sc.index}"
             fallbacks = [sc.visual_brief, f"{p.topic} {sc.on_screen_text or ''}".strip(), p.topic]
             asset = img.pick_for_scene(sc, key, p.path / "images", used, fallback_queries=fallbacks, context=context,
-                                       era=era)
+                                       era=era, home=home, log=log.setdefault(key, []))
             if asset:
                 chosen.append(asset)
                 typer.echo(f"{key}: {asset.title} ({asset.license}, score {asset.score})")
@@ -205,6 +207,8 @@ def images(topic: str):
                 missing.append(key)
                 typer.echo(f"{key}: no licensed image found; another picture from this video will be used")
     p.save("images.json", chosen)
+    (p.path / "work").mkdir(exist_ok=True)
+    (p.path / "work" / "picture_log.json").write_text(json.dumps(log, indent=1, ensure_ascii=False), encoding="utf-8")
     total = len(chosen) + len(missing)
     typer.echo(f"Pictures found for {len(chosen)} of {total} scenes.")
     if not chosen:
@@ -256,6 +260,14 @@ def _image_context(p: Project) -> str:
     return context
 
 
+def _image_home(p: Project) -> str:
+    """Where the story is set (from the research summary), so a line about another culture is noticed."""
+    if (p.path / "research.json").exists():
+        r = p.read("research.json", Research)
+        return r.topic + " " + r.summary
+    return p.topic
+
+
 def _shots(p: Project, s: Script, set_name: str, size: tuple[int, int]) -> list[rnd.Shot]:
     assets = {a.scene_key: a for a in p.read_list("images.json", ImageAsset)} \
         if (p.path / "images.json").exists() else {}
@@ -264,6 +276,7 @@ def _shots(p: Project, s: Script, set_name: str, size: tuple[int, int]) -> list[
     own_set = [a for k, a in assets.items() if k.startswith(f"{set_name}:")]
     pool = own_set or list(assets.values())
     context = _image_context(p)
+    home = _image_home(p)
 
     def own_image(sc: Scene) -> Path | None:
         a = assets.get(f"{set_name}:{sc.index}")
@@ -274,7 +287,7 @@ def _shots(p: Project, s: Script, set_name: str, size: tuple[int, int]) -> list[
         (another culture, a plain cover) and never one that only shares the word 'map'."""
         scored = []
         for a in pool:
-            f = img.fit(sc, a, context, narration=True)
+            f = img.fit(sc, a, context, narration=True, home=home, strict=False)
             if f is not None:
                 scored.append((Path(a.local_path) not in avoid, f, Path(a.local_path)))
         return max(scored)[2] if scored else None
