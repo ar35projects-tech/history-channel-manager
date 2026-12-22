@@ -28,23 +28,62 @@ def _headers() -> dict:
     return {"User-Agent": f"HistoryChannelManager/0.2 ({detail}) python-httpx"}
 
 
+class SourceDown(Exception):
+    """A source is rate-limiting or failing; skip it for the rest of this run instead of waiting."""
+
+
+_disabled: set[str] = set()   # hosts switched off for this run
+_download_failures: dict[str, int] = {}
+_cache: dict[str, list[dict]] = {}
+_cache_file: Path | None = None
+
+
+def start_run(cache_file: Path | None = None) -> None:
+    """Reset per-run state and load the search cache (re-runs reuse earlier search results)."""
+    global _cache, _cache_file
+    import json
+    _disabled.clear()
+    _download_failures.clear()
+    _cache_file = cache_file
+    _cache = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file and cache_file.exists() else {}
+
+
+def _save_cache() -> None:
+    import json
+    if _cache_file:
+        _cache_file.parent.mkdir(parents=True, exist_ok=True)
+        _cache_file.write_text(json.dumps(_cache), encoding="utf-8")
+
+
 def commons_ready() -> bool:
     """Wikimedia refuses (HTTP 403) API clients that don't give contact details."""
     return bool(env("WIKIMEDIA_CONTACT"))
 
 
-def _get(url: str, params: dict | None = None, tries: int = 4) -> httpx.Response:
-    """GET with polite retries for rate limits (429) and server hiccups (5xx)."""
+def _get(url: str, params: dict | None = None, tries: int = 3, max_wait: float = 15.0) -> httpx.Response:
+    """GET with a couple of short polite retries for rate limits (429) and server hiccups (5xx).
+
+    If the site still refuses, or asks us to wait longer than `max_wait`, the whole site is switched
+    off for this run (SourceDown) so one slow source can't stretch the picture step into hours.
+    """
+    host = urlparse(url).netloc
+    if host in _disabled:
+        raise SourceDown(host)
     delay = 2.0
     for attempt in range(tries):
         r = httpx.get(url, params=params, headers=_headers(), timeout=30, follow_redirects=True)
-        if r.status_code not in (429, 500, 502, 503, 504) or attempt == tries - 1:
+        if r.status_code not in (429, 500, 502, 503, 504):
             r.raise_for_status()
             return r
         wait = r.headers.get("Retry-After")
-        time.sleep(min(60.0, float(wait)) if wait and wait.isdigit() else delay)
+        wait_s = float(wait) if wait and wait.isdigit() else delay
+        if attempt == tries - 1 or wait_s > max_wait:
+            _disabled.add(host)
+            print(f"  {host} is busy (HTTP {r.status_code}); skipping it for the rest of this run")
+            raise SourceDown(host)
+        time.sleep(wait_s)
         delay *= 2
-    raise RuntimeError("unreachable")
+    raise SourceDown(host)
 
 
 def _strip_html(s: str) -> str:
@@ -82,6 +121,7 @@ def search_commons(query: str, limit: int = 12) -> list[ImageAsset]:
             continue
         author = _strip_html(meta.get("Artist", {}).get("value", "")) or "Unknown author"
         title = page["title"].removeprefix("File:")
+        year = _year(_strip_html(meta.get("DateTimeOriginal", {}).get("value", "")))
         keywords = " ".join([_strip_html(meta.get("ImageDescription", {}).get("value", ""))[:600],
                              meta.get("Categories", {}).get("value", "").replace("|", " "),
                              _strip_html(meta.get("ObjectName", {}).get("value", ""))])
@@ -93,22 +133,34 @@ def search_commons(query: str, limit: int = 12) -> list[ImageAsset]:
             file_url=big or info["url"], license=lic, author=author,
             attribution=f'"{title}" by {author}, {lic}, via Wikimedia Commons ({info.get("descriptionurl", "")})',
             reason=small,  # temporary: thumbnail for ranking
-            keywords=keywords, width=info.get("width", 0), height=info.get("height", 0),
+            keywords=keywords, width=info.get("width", 0), height=info.get("height", 0), year=year,
         ))
     return out
 
 
 OPENVERSE_API = "https://api.openverse.org/v1/images/"
+OPENVERSE_EXCLUDED = ("flickr", "wikimedia", "stocksnap", "rawpixel", "nappy", "wordpress", "spacex")
 _OV_LICENSES = {"pdm": "Public domain", "cc0": "CC0", "by": "CC BY", "by-sa": "CC BY-SA"}
 
 
 def search_openverse(query: str, limit: int = 12) -> list[ImageAsset]:
     """Openverse: free, no key needed (anonymous rate limits apply). Filtered to reusable licenses."""
-    params = {"q": query, "license": ",".join(_OV_LICENSES), "page_size": limit, "mature": "false"}
-    r = _get(OPENVERSE_API, params)
+    params = {"q": query, "license": ",".join(_OV_LICENSES), "page_size": limit, "mature": "false",
+              # photo-sharing and stock sites bring modern photos of living people and flaky downloads;
+              # Wikimedia is searched directly already
+              "excluded_source": ",".join(OPENVERSE_EXCLUDED)}
+    try:
+        r = _get(OPENVERSE_API, params)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code != 400:
+            raise
+        params.pop("excluded_source")  # older API without the filter: filter results ourselves below
+        r = _get(OPENVERSE_API, params)
     out: list[ImageAsset] = []
     for item in r.json().get("results", []):
         if (item.get("width") or 0) < MIN_WIDTH:
+            continue
+        if (item.get("source") or item.get("provider") or "").lower() in OPENVERSE_EXCLUDED:
             continue
         code = (item.get("license") or "").lower()
         if code not in _OV_LICENSES:
@@ -127,16 +179,67 @@ def search_openverse(query: str, limit: int = 12) -> list[ImageAsset]:
     return out
 
 
-def search_all(query: str) -> list[ImageAsset]:
-    """Commons first (best for history), Openverse second. A failing source is skipped."""
+def search_all(query: str, enough: int = 6) -> list[ImageAsset]:
+    """Commons first (best for history). Openverse only when Commons found fewer than `enough`.
+    Results are cached per project, so re-running `hcm images` doesn't search again."""
     found: list[ImageAsset] = []
     sources = (search_commons, search_openverse) if commons_ready() else (search_openverse,)
     for search in sources:
+        if len(found) >= enough:
+            break
+        key = f"{search.__name__}:{query}"
+        if key in _cache:
+            found += [ImageAsset.model_validate(x) for x in _cache[key]]
+            continue
         try:
-            found += search(query)
+            results = search(query)
+        except SourceDown:
+            continue
         except httpx.HTTPError as e:
             print(f"  image search {search.__name__} failed for {query!r}: {e}")
+            continue
+        _cache[key] = [r.model_dump(mode="json") for r in results]
+        _save_cache()
+        found += results
     return found
+
+
+# Pictures of modern life: never right for a history scene, and they show living people.
+_MODERN_WORDS = {"living", "selfie", "sponsored", "sponsor", "conference", "festival", "concert", "wedding",
+                 "party", "award", "awards", "premiere", "fans", "cosplay", "graduation", "marathon",
+                 "smartphone", "instagram", "tourists", "tourist", "visitors", "convention", "expo", "summit",
+                 "campaign", "rally", "protest", "nightclub", "model", "fashion", "influencer", "event"}
+# Words that say the picture shows a historical object, so a modern photo of it is fine
+_OBJECT_WORDS = {"museum", "manuscript", "painting", "engraving", "woodcut", "etching", "lithograph", "map",
+                 "fresco", "mosaic", "statue", "sculpture", "relief", "bible", "book", "codex", "incunable",
+                 "incunabula", "artifact", "artefact", "coin", "armour", "armor", "ruins", "castle", "cathedral",
+                 "church", "tapestry", "illumination", "miniature", "portrait", "drawing", "print", "press",
+                 "type", "monument", "tomb", "replica", "facsimile"}
+
+
+def _year(text: str) -> int | None:
+    m = re.search(r"\b(1[0-9]{3}|20[0-9]{2})\b", text or "")
+    return int(m.group(1)) if m else None
+
+
+def era_end(texts: list[str]) -> int | None:
+    """Latest year mentioned in the research (digits only), or None if unknown."""
+    years = [int(y) for t in texts for y in re.findall(r"\b(1[0-9]{3}|20[0-9]{2}|[5-9][0-9]{2})\b", t)]
+    return max(years) if years else None
+
+
+def unsuitable(c: ImageAsset, era: int | None) -> str:
+    """Why a picture must not be used for a history scene ('' if it's fine)."""
+    text = c.title + " " + c.keywords
+    if re.search(r"living[ _]people", text, re.I):
+        return "shows living people"
+    words = _words(text)
+    is_object = bool(words & _OBJECT_WORDS)
+    if words & _MODERN_WORDS and not is_object:
+        return "modern event photo"
+    if era and era < 1900 and c.year and c.year > 1930 and not is_object:
+        return f"modern photo ({c.year}) for a story ending around {era}"
+    return ""
 
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -255,8 +358,16 @@ def download(asset: ImageAsset, folder: Path) -> ImageAsset:
     path = folder / (hashlib.sha1(asset.file_url.encode()).hexdigest()[:16] + ext)
     if not path.exists():
         tmp = path.with_suffix(path.suffix + ".part")
+        host = urlparse(asset.file_url).netloc
+        if host in _disabled:
+            raise SourceDown(host)
         try:
-            with httpx.stream("GET", asset.file_url, headers=_headers(), timeout=120, follow_redirects=True) as r:
+            with httpx.stream("GET", asset.file_url, headers=_headers(), timeout=45, follow_redirects=True) as r:
+                if r.status_code in (429, 502, 503, 504):
+                    _download_failures[host] = _download_failures.get(host, 0) + 1
+                    if _download_failures[host] >= 3:
+                        _disabled.add(host)
+                        print(f"  {host} keeps failing (HTTP {r.status_code}); skipping it for this run")
                 r.raise_for_status()
                 with open(tmp, "wb") as f:
                     for chunk in r.iter_bytes():
@@ -268,36 +379,63 @@ def download(asset: ImageAsset, folder: Path) -> ImageAsset:
         finally:
             tmp.unlink(missing_ok=True)
     asset.local_path = str(path)
+    asset.content_hash = hashlib.sha1(path.read_bytes()).hexdigest()
     return asset
 
 
+def _title_key(c: ImageAsset) -> str:
+    """Same picture under different links (original vs resized, Commons vs a mirror) shares a title."""
+    stem = Path(urlparse(c.title).path).stem if "." in c.title[-5:] else c.title
+    return "title:" + re.sub(r"[^a-z0-9]+", "", stem.lower())[:80]
+
+
 def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str],
-                   fallback_queries: list[str] | None = None, context: str = "") -> ImageAsset | None:
-    """Best licensed image for a scene. Tries the scene's own queries, then broader fallbacks,
-    and allows reusing an earlier image only when nothing new is found."""
+                   fallback_queries: list[str] | None = None, context: str = "",
+                   era: int | None = None) -> ImageAsset | None:
+    """Best licensed image for a scene.
+
+    Pass 1 looks for a picture not used anywhere else in this project, first with the scene's own
+    queries, then broader fallbacks. Only if all of that finds nothing new does pass 2 allow reuse.
+    `used` holds links, title keys and file hashes of pictures already chosen.
+    """
     from .llm import llm_available
-    for queries in (scene.image_queries, fallback_queries or []):
+    groups = [scene.image_queries, fallback_queries or []]
+    pools: list[list[ImageAsset]] = []
+    for queries in groups:
         found: dict[str, ImageAsset] = {}
         for q in queries:
             for c in search_all(q):
+                why = unsuitable(c, era)
+                if why:
+                    continue
                 found.setdefault(c.file_url, c)
-            if len([u for u in found if u not in used]) >= 8:
+            if sum(1 for c in found.values() if not _is_used(c, used)) >= 8:
                 break
-        fresh = [c for u, c in found.items() if u not in used] or list(found.values())
-        while fresh:
-            best = rank(scene, fresh) if llm_available() else heuristic_rank(scene, fresh, context)
-            if best is None:
-                break
-            try:
-                asset = download(best, folder)
-            except Exception as e:  # network error, bad file: try the next candidate
-                print(f"  download failed for {best.title}: {e}")
+        pools.append(list(found.values()))
+
+    for allow_reuse in (False, True):
+        for pool in pools:
+            fresh = pool if allow_reuse else [c for c in pool if not _is_used(c, used)]
+            while fresh:
+                best = rank(scene, fresh) if llm_available() else heuristic_rank(scene, fresh, context)
+                if best is None:
+                    break
                 fresh = [c for c in fresh if c.file_url != best.file_url]
-                continue
-            asset.scene_key = scene_key
-            used.add(asset.file_url)
-            return asset
+                try:
+                    asset = download(best, folder)
+                except Exception as e:  # network error, bad file: try the next candidate
+                    print(f"  download failed for {best.title}: {e}")
+                    continue
+                if not allow_reuse and asset.content_hash and asset.content_hash in used:
+                    continue  # identical file already used under another link
+                asset.scene_key = scene_key
+                used.update(k for k in (asset.file_url, _title_key(asset), asset.content_hash) if k)
+                return asset
     return None
+
+
+def _is_used(c: ImageAsset, used: set[str]) -> bool:
+    return c.file_url in used or _title_key(c) in used
 
 
 def credits_text(assets: list[ImageAsset]) -> str:

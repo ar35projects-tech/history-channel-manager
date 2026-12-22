@@ -196,7 +196,11 @@ def render(shots: list[Shot], size: tuple[int, int], out: Path, work: Path,
         (work / "captions.srt").write_text(srt(shots), encoding="utf-8")
         vertical = size[1] > size[0]
         margin = 70 if vertical else 40  # libass units (288-line canvas)
-        style = f"FontSize={14 if vertical else 18},Outline=2,MarginV={margin}"
+        # White text on a semi-transparent dark box (BorderStyle=3 draws a box behind each line; libass colours are &HAABBGGRR,
+        # alpha 00 = solid). Readable over pale parchment and printed pages as well as dark paintings.
+        style = (f"FontName=Arial,FontSize={12 if vertical else 17},Bold=1,PrimaryColour=&H00FFFFFF,"
+                 f"BorderStyle=3,OutlineColour=&H30000000,BackColour=&H30000000,Outline=3,Shadow=0,"
+                 f"MarginV={margin}")
         video += f";[vx]subtitles=captions.srt:force_style='{style}'[v]"
     else:
         video += ";[vx]null[v]"
