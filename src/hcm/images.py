@@ -38,6 +38,12 @@ class SourceDown(Exception):
 
 _disabled: set[str] = set()   # hosts switched off for this run
 _download_failures: dict[str, int] = {}
+_failed: set[str] = set()     # searches that got an error (busy site) this run, not "no results"
+
+
+def failed_searches() -> int:
+    """How many searches failed this run; running `hcm images` again retries them."""
+    return len(_failed)
 _cache: dict[str, list[dict]] = {}
 _cache_file: Path | None = None
 
@@ -48,6 +54,7 @@ def start_run(cache_file: Path | None = None) -> None:
     import json
     _disabled.clear()
     _download_failures.clear()
+    _failed.clear()
     _cache_file = cache_file
     _cache = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file and cache_file.exists() else {}
 
@@ -221,9 +228,11 @@ def search_all(query: str, enough: int = 6) -> list[ImageAsset]:
         try:
             results = search(query)
         except SourceDown:
+            _failed.add(f"{search.__name__}:{query}")
             continue
         except httpx.HTTPError as e:
             print(f"  image search {search.__name__} failed for {query!r}: {e}")
+            _failed.add(f"{search.__name__}:{query}")
             continue
         if results:  # an empty answer may be a hiccup: ask again next run instead of remembering it
             _cache[key] = [r.model_dump(mode="json") for r in results]
@@ -324,6 +333,20 @@ def _norm(text: str) -> set[str]:
     return out - _STOP
 
 
+# Title words that say a picture shows a particular person
+_PERSON_WORDS = {"archbishop", "bishop", "king", "queen", "emperor", "empress", "pope", "saint", "duke",
+                 "duchess", "prince", "princess", "cardinal", "abbot", "elector", "margrave", "sultan", "khan",
+                 "tsar", "shah", "pharaoh", "portrait", "bust", "effigy"}
+
+
+def _names(text: str) -> set[str]:
+    """Capitalised words that don't start a sentence: the people (and places) a line names."""
+    out = set()
+    for m in re.finditer(r"(?<![.!?]\s)(?<!^)\b([A-Z][a-zäöüé]+)", text or ""):
+        out |= _norm(m.group(1))
+    return out - _norm(" ".join(set().union(*_REGIONS)))
+
+
 @dataclass
 class Match:
     """How a picture relates to a scene.
@@ -386,6 +409,18 @@ def match(scene: Scene, c: ImageAsset, context: str = "", home: str = "", others
     if foreign and not pic_r & foreign and not k_hit:
         names = "/".join(sorted(_REGION_NAMES[i] for i in foreign))
         return Match("wrong", score, f"the line is about {names} but the picture isn't")
+    if title & _PERSON_WORDS:
+        # A picture of a named person: viewers take that person for whoever the line is about.
+        # Fine if it names someone the line names, or a person of the topic while the line names no
+        # one else of the topic (Gutenberg's portrait for "his Bible"). Wrong if the line names another
+        # of the topic's people (an archbishop, or even Gutenberg, for "Fust sued him").
+        line_names = _names(scene.narration)
+        line_people = line_names & topic
+        if not title & line_names and (line_people - title or not title & topic):
+            if line_people:
+                return Match("wrong", score, "shows a person the line doesn't name (the line names "
+                             + ", ".join(sorted(line_people)) + ")")
+            return Match("weak", score, "shows a person the line doesn't name")
     if line_r and pic_r and not pic_r & line_r:
         return Match("wrong", score, "shows another region or culture than the line")
     strong = bool(title & distinctive) or len(d_hit) >= 2

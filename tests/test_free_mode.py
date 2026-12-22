@@ -650,3 +650,32 @@ def test_failed_or_empty_searches_are_not_cached(monkeypatch, tmp_path):
     monkeypatch.setattr(images, "search_openverse", lambda q: [])
     assert images.search_all("Jikji") == []
     assert not (tmp_path / "cache.json").exists() or "Jikji" not in (tmp_path / "cache.json").read_text()
+
+
+def test_a_named_person_must_be_someone_the_line_names():
+    ctx = GUTENBERG_CTX
+    fust = _gutenberg_scene("long", 5)    # "his financier, Johann Fust, sued him", brief "Old city of Mainz"
+    hatto = _asset("h", "Nuremberg chronicles - Hatto, Archbishop of Mainz (CLXXXIIv).jpg",
+                   "Nuremberg Chronicle Mainz woodcut")
+    city = _asset("c", "Schedelsche Weltchronik - Mainz Frankfurt.png", "Nuremberg Chronicle 15th century Mainz")
+    gutenberg = _asset("g", "Portrait of Johannes Gutenberg.jpg", "Johannes Gutenberg engraving Mainz")
+    fust_pic = _asset("f", "Portrait of Johann Fust.jpg", "Johann Fust Mainz printer")
+    assert images.match(fust, hatto, ctx, GUTENBERG_HOME).verdict == "wrong"      # someone else entirely
+    assert images.match(fust, gutenberg, ctx, GUTENBERG_HOME).verdict == "wrong"  # the line is about Fust
+    assert images.match(fust, city, ctx, GUTENBERG_HOME).verdict == "good"
+    assert images.match(fust, fust_pic, ctx, GUTENBERG_HOME).verdict != "wrong"
+    bible = _gutenberg_scene("long", 4)   # "his workshop finished a Bible": Gutenberg's portrait may fill a gap
+    assert images.match(bible, gutenberg, ctx, GUTENBERG_HOME).verdict == "weak"
+    portrait = _gutenberg_scene("long", 1)
+    assert images.match(portrait, gutenberg, ctx, GUTENBERG_HOME).verdict == "good"
+
+
+def test_failed_searches_are_counted_for_the_closing_message(monkeypatch, tmp_path):
+    monkeypatch.setenv("WIKIMEDIA_CONTACT", "test@example.org")
+    images.start_run(tmp_path / "cache.json")
+    monkeypatch.setattr(images, "search_commons", lambda q: (_ for _ in ()).throw(images.SearchFailed("busy")))
+    monkeypatch.setattr(images, "search_openverse", lambda q: [])
+    images.search_all("Jikji"); images.search_all("Mainz")
+    assert images.failed_searches() == 2
+    images.start_run(tmp_path / "cache.json")
+    assert images.failed_searches() == 0
