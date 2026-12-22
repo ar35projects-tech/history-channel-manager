@@ -133,7 +133,8 @@ For an even more lifelike or cloned voice, ElevenLabs is the paid upgrade.
 
 - Wikimedia Commons is searched first (add your email to `WIKIMEDIA_CONTACT`). Openverse is only asked when Commons finds too few, and only museum and library sources: Flickr and stock-photo sites are left out because they bring modern photos of real people.
 - Photos of modern events, pictures tagged "living people", and photos taken long after the story's last date are skipped, unless they show a historical object (a museum piece, a manuscript, a building).
-- A picture must share a real subject word with the scene or topic (sharing only "map" or "Europe" doesn't count). Blank pages, plain covers and pictures of another culture are skipped.
+- Each candidate is judged good, weak or wrong for its scene. Good: its title names the scene's own subject (or its description names two of its words). Weak: it only relates to the topic (a Gutenberg medal for a line about scribes). Wrong: it contradicts the line (another culture, a plain book cover). A scene picks only good pictures; gaps are filled with the best good or weak picture from the project, never a wrong one.
+- `tests/test_picture_regression.py` replays the real Gutenberg search results and checks every good and bad picture seen so far. Add new mistakes there before fixing them.
 - Each picture is used once per video. The same picture under a different link or file name counts as used. A picture is reused only when nothing new can be found, and then it comes back as a close-up of a different part. A scene with no picture of its own borrows the best-fitting one from the same video, never one that contradicts its line; if nothing fits, it gets a text card.
 - If a site is rate-limiting, it is skipped for the rest of the run instead of waiting. Searches are saved in `projects/<topic>/work/search_cache.json`, so running `hcm images` again is quick. Delete that file to search fresh.
 
