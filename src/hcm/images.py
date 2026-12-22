@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 import hashlib
 import html
 import re
@@ -104,14 +105,36 @@ def license_allowed(license_name: str, allowed: list[str] | None = None) -> bool
     return any(name.startswith(a.replace("-", " ")) for a in allowed)
 
 
+class SearchFailed(httpx.HTTPError):
+    """The site answered, but with an error instead of results (e.g. "search is too busy")."""
+
+
+def _commons_query(params: dict, tries: int = 4) -> dict:
+    """Wikimedia's API answers HTTP 200 even when it fails: when search is busy the body is
+    {"error": {"code": "cirrussearch-too-busy-error", ...}}. Reading that as "no results" emptied
+    whole runs, so busy answers are retried with a short backoff and other errors are raised."""
+    delay = 2.0
+    for attempt in range(tries):
+        data = _get(COMMONS_API, params).json()
+        err = data.get("error")
+        if not err:
+            return data
+        code = str(err.get("code", ""))
+        if "busy" not in code and "ratelimit" not in code and code != "maxlag" or attempt == tries - 1:
+            raise SearchFailed(f"Wikimedia search error: {code}: {err.get('info', '')}")
+        time.sleep(delay)
+        delay *= 2
+    raise SearchFailed("unreachable")
+
+
 def search_commons(query: str, limit: int = 12) -> list[ImageAsset]:
     params = {
         "action": "query", "format": "json", "generator": "search",
         "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6, "gsrlimit": limit,
         "prop": "imageinfo", "iiprop": "url|extmetadata|size|mime", "iiurlwidth": DOWNLOAD_WIDTH,
     }
-    r = _get(COMMONS_API, params)
-    pages = (r.json().get("query") or {}).get("pages", {})
+    data = _commons_query(params)
+    pages = (data.get("query") or {}).get("pages", {})
     out: list[ImageAsset] = []
     # keep the search engine's relevance order
     for page in sorted(pages.values(), key=lambda pg: pg.get("index", 999)):
@@ -190,7 +213,8 @@ def search_all(query: str, enough: int = 6) -> list[ImageAsset]:
     for search in sources:
         if len(found) >= enough:
             break
-        key = f"v2:{search.__name__}:{query}"  # v2: standard thumbnail sizes
+        # v3: v2 saved "search busy" answers as empty results
+        key = f"v3:{search.__name__}:{query}"
         if key in _cache:
             found += [ImageAsset.model_validate(x) for x in _cache[key]]
             continue
@@ -201,8 +225,9 @@ def search_all(query: str, enough: int = 6) -> list[ImageAsset]:
         except httpx.HTTPError as e:
             print(f"  image search {search.__name__} failed for {query!r}: {e}")
             continue
-        _cache[key] = [r.model_dump(mode="json") for r in results]
-        _save_cache()
+        if results:  # an empty answer may be a hiccup: ask again next run instead of remembering it
+            _cache[key] = [r.model_dump(mode="json") for r in results]
+            _save_cache()
         found += results
     return found
 
@@ -273,55 +298,124 @@ def core_words(scene: Scene, context: str = "") -> set[str]:
     return (scene_words(scene) | _words(context)) - _GENERIC
 
 
+_REGION_NAMES = ["China", "Japan", "Korea", "India", "Europe", "Egypt", "Mesoamerica", "the Islamic world"]
+
+
 def _regions(words: set[str]) -> set[int]:
     return {i for i, g in enumerate(_REGIONS) if g & words}
 
 
-def why_not(scene: Scene, c: ImageAsset, context: str = "", home: str = "", narration: bool = False,
-            strict: bool = True) -> str:
-    """Why a picture doesn't fit a scene ('' if it does).
+# Different words for the same subject, as they appear in museum and Commons descriptions.
+_SYNONYMS = {"ms": "manuscript", "mss": "manuscript", "codex": "manuscript", "codice": "manuscript",
+             "illuminated": "manuscript", "illumination": "manuscript", "copyist": "scribe",
+             "scriptorium": "scribe", "evangelist": "scribe", "biblia": "bible", "atlas": "map",
+             "typeface": "type", "sort": "type", "typography": "type", "printer": "printing", "print": "printing",
+             "printed": "printing", "korea": "korean", "mongolian": "mongol", "mongolia": "mongol"}
 
-    - It must share a subject word with the scene or topic (a weather map shares only "map").
-    - If the scene asks for something beyond the topic's own name ("Bible", "Jikji", "incunabula"),
-      the picture must show that too: a Gutenberg monument relief is not "his famous Bible".
-    - If the line is about another culture than the topic's home (Korea in a story set in Mainz),
-      the picture must show that culture. A picture may name several places (the Jikji is kept in
-      Paris), so a mismatch only counts when it shares none of the line's places.
-    - A plain book cover or binding only fits a scene that asks for one.
-    `context` is the topic and key people; `home` is the research summary, which says where the story is set.
-    strict=False (for filling a gap with a picture already in the video) drops the second rule, so a
-    close-up of Gutenberg's portrait may stand in for "his famous Bible", which doesn't contradict it.
+
+def _norm(text: str) -> set[str]:
+    """Words for matching: lower case, singular, common synonyms folded together."""
+    out = set()
+    for w in _WORD.findall((text or "").lower()):
+        w = _SYNONYMS.get(w, w)
+        if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+            w = w[:-1]
+        out.add(_SYNONYMS.get(w, w))
+    return out - _STOP
+
+
+@dataclass
+class Match:
+    """How a picture relates to a scene.
+    good:  shows the scene's own subject; may be picked for the scene.
+    weak:  only related to the topic; may fill a gap in the video, never chosen as a scene's own picture.
+    wrong: contradicts the line (another culture, a plain cover); never used for this scene."""
+    verdict: str
+    score: float
+    reason: str
+
+
+def key_words(scene: Scene, context: str = "") -> set[str]:
+    """The scene's main subject: its first search query, without the topic's name and generic words."""
+    generic = _norm(" ".join(_GENERIC))
+    distinctive = _norm(" ".join(scene.image_queries) + " " + scene.visual_brief) - _norm(context) - generic
+    return (_norm(scene.image_queries[0]) if scene.image_queries else set()) - _norm(context) - generic or distinctive
+
+
+def match(scene: Scene, c: ImageAsset, context: str = "", home: str = "", others: set[str] = frozenset()) -> Match:
+    """Judge a picture for a scene from its title, description and categories.
+
+    Evidence adds up instead of each rule rejecting on its own, so one good signal (the title says
+    "Jikji") isn't thrown away because another is missing (the description doesn't say "Korea").
+    - distinctive words: the scene's own subject beyond the topic's name ("bible", "jikji", "scribe").
+      A picture needs at least one to be good; sharing only "Gutenberg" or "map" makes it weak.
+    - key words: those of the scene's first search query, its main subject.
+    - a line about another culture than the story's home (Korea in a story set in Mainz) needs a
+      picture of that culture or of the key subject; otherwise the picture is wrong for it.
+    - a picture naming places, none of them the line's, is wrong (a picture naming several places,
+      like the Jikji kept in Paris, is fine if one of them is the line's).
+    - evidence must be strong: a distinctive word in the title, or two in the description. One word
+      deep in a description ("spread", "workshop") is weak.
+    - `others` holds the other scenes' key words: a picture whose title names another scene's subject
+      (a "Gutenberg Bible" catalogue photo for the line about metal type) belongs to that scene.
+    `context` is the topic and key people; `home` is the research summary (where the story is set).
     """
-    wanted = scene_words(scene, narration)
-    topic = _words(context) - wanted
-    text = _words(c.title + " " + c.keywords)
-    if not text & core_words(scene, context):
-        return "shares no subject word with the scene or topic"
-    specific = scene_words(scene) - _words(context) - _GENERIC - _STOP
-    if strict and specific and not text & specific:
-        return f"shares only the topic's name, none of {sorted(specific)[:6]}"
-    line_r = _regions(scene_words(scene, narration=True))
-    pic_r = _regions(text)
-    home_r = _regions(_words(home + " " + context))
+    title = _norm(Path(c.title).stem if c.title[-5:].count(".") else c.title)
+    text = title | _norm(c.keywords)
+    brief = _norm(" ".join(scene.image_queries) + " " + scene.visual_brief)
+    line = _norm(scene.narration)
+    topic = _norm(context)
+    generic = _norm(" ".join(_GENERIC))
+    distinctive = brief - topic - generic
+    key = key_words(scene, context)
+    d_hit, k_hit = text & distinctive, text & key
+    other = text & (brief | line) - generic - distinctive
+    t_hit = text & topic - generic
+    # The title says what the picture is; a long description mentions much more (a temple's page
+    # mentions the Jikji, a Bible's catalogue entry mentions metal type), so title words count most.
+    score = (3.0 * len(title & distinctive) + 1.0 * len(d_hit - title) + 2.0 * bool(title & key)
+             + 0.5 * len(other) + 0.25 * len(t_hit))
+
+    line_r, pic_r = _regions(brief | line), _regions(text)
+    home_r = _regions(_norm(home) | topic)
     foreign = line_r - home_r if home_r else set()  # unknown home: can't tell what's foreign
-    if foreign and not pic_r & foreign:
-        return "the line is about " + "/".join(sorted(next(iter(_REGIONS[i])) for i in foreign)) + \
-            " but the picture isn't"
+    if foreign:
+        score += 2.0 if pic_r & foreign else 0.0
+    if text & _norm(" ".join(_BOOK_PARTS)) and not (brief | line) & _norm(" ".join(_BOOK_PARTS)):
+        return Match("wrong", score, "a book cover or binding, not a page")
+    if foreign and not pic_r & foreign and not k_hit:
+        names = "/".join(sorted(_REGION_NAMES[i] for i in foreign))
+        return Match("wrong", score, f"the line is about {names} but the picture isn't")
     if line_r and pic_r and not pic_r & line_r:
-        return "shows another region or culture than the line"
-    if text & _BOOK_PARTS and not wanted & _BOOK_PARTS:
-        return "a book cover or binding, not a page"
-    return ""
+        return Match("wrong", score, "shows another region or culture than the line")
+    strong = bool(title & distinctive) or len(d_hit) >= 2
+    if strong and title & (others - distinctive) and not title & distinctive:
+        return Match("weak", score, "its title names another scene's subject: "
+                     + ", ".join(sorted(title & (others - distinctive))))
+    if strong or (not distinctive and t_hit | other):
+        return Match("good", score, "matches " + ", ".join(sorted(d_hit or t_hit | other)[:5]))
+    if d_hit:
+        return Match("weak", score, f"only a passing mention of {', '.join(sorted(d_hit))} in its description")
+    if t_hit or other:
+        return Match("weak", score, f"shares only the topic's name, none of {sorted(distinctive)[:6]}")
+    return Match("weak", 0.0, "shares no subject word with the scene or topic")
+
+
+def why_not(scene: Scene, c: ImageAsset, context: str = "", home: str = "", narration: bool = False,
+            strict: bool = True, others: set[str] = frozenset()) -> str:
+    """'' if the picture may be used for the scene, else why not. strict: must be good, not just not wrong."""
+    m = match(scene, c, context, home, others)
+    ok = m.verdict == "good" or (not strict and m.verdict == "weak" and m.score > 0)
+    return "" if ok else m.reason
 
 
 def fit(scene: Scene, c: ImageAsset, context: str = "", narration: bool = False, home: str = "",
-        strict: bool = True) -> float | None:
-    """How well a picture fits a scene (higher is better), or None if it doesn't fit (see why_not)."""
-    if why_not(scene, c, context, home, narration, strict):
+        strict: bool = True, others: set[str] = frozenset()) -> float | None:
+    """Score of a usable picture (good ones always above weak ones), or None (see why_not)."""
+    if why_not(scene, c, context, home, narration, strict, others):
         return None
-    wanted = scene_words(scene, narration)
-    text = _words(c.title + " " + c.keywords)
-    return 2.0 * len(wanted & text) + 1.0 * len(_words(context) - wanted & text)
+    m = match(scene, c, context, home, others)
+    return m.score + (100.0 if m.verdict == "good" else 0.0)
 
 
 def looks_blank(path: Path) -> bool:
@@ -335,24 +429,17 @@ def looks_blank(path: Path) -> bool:
     return busy < 0.01 and ImageStat.Stat(g).stddev[0] < 25
 
 
-def heuristic_rank(scene: Scene, candidates: list[ImageAsset], context: str = "") -> ImageAsset | None:
-    """Free ranking without an LLM.
-
-    Words from the scene's queries and brief count most, words from the topic (context) help, matched
-    against each image's title, description, categories and tags. Search order breaks ties, then
-    public domain. Images whose text names a different region or era than the scene are pushed down.
-    """
+def heuristic_rank(scene: Scene, candidates: list[ImageAsset], context: str = "", home: str = "",
+                   others: set[str] = frozenset()) -> ImageAsset | None:
+    """Free ranking without an LLM: the match score (see match), then search order, then public domain."""
     if not candidates:
         return None
-    scene_words = _words(" ".join(scene.image_queries) + " " + scene.visual_brief)
-    topic_words = _words(context) - scene_words
     n = len(candidates)
 
     def score(i_c):
         i, c = i_c
-        text = _words(c.title + " " + c.keywords)
-        s = 2.0 * len(scene_words & text) + 1.0 * len(topic_words & text)
-        s -= 3.0 * len(_clashes(scene_words | topic_words, text))
+        m = match(scene, c, context, home, others)
+        s = m.score - (5.0 if m.verdict == "wrong" else 0.0)
         s += (n - i) / n
         s += 0.5 if c.license.lower().startswith(("public domain", "pd", "cc0")) else 0.0
         return s
@@ -360,7 +447,7 @@ def heuristic_rank(scene: Scene, candidates: list[ImageAsset], context: str = ""
     i, best = max(enumerate(candidates), key=score)
     chosen = best.model_copy()
     chosen.score = round(max(0.0, min(10.0, score((i, best)))), 2)
-    chosen.reason = "description/category match (free mode)"
+    chosen.reason = match(scene, best, context, home, others).reason + " (free mode)"
     return chosen
 
 
@@ -374,14 +461,6 @@ _REGIONS = [
     {"egypt", "egyptian", "pharaoh"}, {"aztec", "maya", "inca", "mesoamerican"},
     {"islamic", "ottoman", "persian", "arabic"},
 ]
-
-
-def _clashes(wanted: set[str], have: set[str]) -> set[str]:
-    """Region words in the picture when it names places but none of the scene's (else empty)."""
-    want_r, have_r = _regions(wanted), _regions(have)
-    if want_r and have_r and not want_r & have_r:
-        return set().union(*(_REGIONS[i] & have for i in have_r))
-    return set()
 
 
 class _Pick(BaseModel):
@@ -483,7 +562,8 @@ def _title_key(c: ImageAsset) -> str:
 
 def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str],
                    fallback_queries: list[str] | None = None, context: str = "",
-                   era: int | None = None, home: str = "", log: list | None = None) -> ImageAsset | None:
+                   era: int | None = None, home: str = "", log: list | None = None,
+                   others: set[str] = frozenset()) -> ImageAsset | None:
     """Best licensed image for a scene.
 
     Pass 1 looks for a picture not used anywhere else in this project, first with the scene's own
@@ -493,25 +573,25 @@ def pick_for_scene(scene: Scene, scene_key: str, folder: Path, used: set[str],
     from .llm import llm_available
     groups = [scene.image_queries, fallback_queries or []]
     pools: list[list[ImageAsset]] = []
+    logged: set[str] = set()
     for queries in groups:
         found: dict[str, ImageAsset] = {}
         for q in queries:
             for c in search_all(q):
-                why = unsuitable(c, era) or why_not(scene, c, context, home)
+                why = unsuitable(c, era) or why_not(scene, c, context, home, others=others)
                 if why:
-                    if log is not None and c.file_url not in found:
+                    if log is not None and c.file_url not in logged:
+                        logged.add(c.file_url)
                         log.append({"title": c.title, "skipped": why})
                     continue
                 found.setdefault(c.file_url, c)
-            if sum(1 for c in found.values() if not _is_used(c, used)) >= 8:
-                break
         pools.append(list(found.values()))
 
     for allow_reuse in (False, True):
         for pool in pools:
             fresh = pool if allow_reuse else [c for c in pool if not _is_used(c, used)]
             while fresh:
-                best = rank(scene, fresh) if llm_available() else heuristic_rank(scene, fresh, context)
+                best = rank(scene, fresh) if llm_available() else heuristic_rank(scene, fresh, context, home, others)
                 if best is None:
                     break
                 fresh = [c for c in fresh if c.file_url != best.file_url]

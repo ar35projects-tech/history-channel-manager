@@ -191,6 +191,7 @@ def images(topic: str):
     img.start_run(p.path / "work" / "search_cache.json")
     home = _image_home(p)
     log: dict[str, list] = {}  # why each picture was picked or skipped, per scene
+    keys = {f"{n}:{sc.index}": img.key_words(sc, context) for n, scs in _scene_sets(s).items() for sc in scs}
     used: set[str] = set()
     chosen: list[ImageAsset] = []
     missing: list[str] = []
@@ -199,7 +200,8 @@ def images(topic: str):
             key = f"{set_name}:{sc.index}"
             fallbacks = [sc.visual_brief, f"{p.topic} {sc.on_screen_text or ''}".strip(), p.topic]
             asset = img.pick_for_scene(sc, key, p.path / "images", used, fallback_queries=fallbacks, context=context,
-                                       era=era, home=home, log=log.setdefault(key, []))
+                                       era=era, home=home, log=log.setdefault(key, []),
+                                       others=set().union(*(v for k, v in keys.items() if k != key)))
             if asset:
                 chosen.append(asset)
                 typer.echo(f"{key}: {asset.title} ({asset.license}, score {asset.score})")
@@ -273,8 +275,7 @@ def _shots(p: Project, s: Script, set_name: str, size: tuple[int, int]) -> list[
         if (p.path / "images.json").exists() else {}
     assets = {k: a for k, a in assets.items() if Path(a.local_path).exists()}
     scenes = _scene_sets(s)[set_name]
-    own_set = [a for k, a in assets.items() if k.startswith(f"{set_name}:")]
-    pool = own_set or list(assets.values())
+    pool = list(assets.values())  # any picture of this project, so a reel can use the long video's
     context = _image_context(p)
     home = _image_home(p)
 
@@ -283,13 +284,14 @@ def _shots(p: Project, s: Script, set_name: str, size: tuple[int, int]) -> list[
         return Path(a.local_path) if a else None
 
     def borrow(sc: Scene, avoid: set[Path]) -> Path | None:
-        """The picture from this video that fits this line best, never one that contradicts it
-        (another culture, a plain cover) and never one that only shares the word 'map'."""
+        """The picture from this project that fits this line best (a reel may use the long video's).
+        Fit comes first: a picture of the line's own subject, then one related to the topic; never
+        one that contradicts it. Among equal fits, not the picture just shown or coming next."""
         scored = []
         for a in pool:
             f = img.fit(sc, a, context, narration=True, home=home, strict=False)
             if f is not None:
-                scored.append((Path(a.local_path) not in avoid, f, Path(a.local_path)))
+                scored.append((f, Path(a.local_path) not in avoid, Path(a.local_path)))
         return max(scored)[2] if scored else None
 
     shots, shown, last_image = [], {}, None

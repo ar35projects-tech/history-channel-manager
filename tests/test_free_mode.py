@@ -625,3 +625,28 @@ def test_relevance_rules_on_other_topics(topic, home, brief, queries, narration,
     g, b = _asset("g", *good), _asset("b", *bad)
     assert images.why_not(scene, g, topic, home) == "" and not images.unsuitable(g, None)
     assert images.why_not(scene, b, topic, home) or images.unsuitable(b, None)
+
+
+def test_commons_busy_answer_is_retried_not_read_as_no_results(monkeypatch, tmp_path):
+    busy = {"error": {"code": "cirrussearch-too-busy-error", "info": "Search is currently too busy. Please try again later."}}
+    ok = {"query": {"pages": {"1": {"title": "File:Jikji pages.jpg", "index": 1, "imageinfo": [{
+        "url": "https://upload.wikimedia.org/a.jpg", "descriptionurl": "https://commons.wikimedia.org/wiki/File:J",
+        "mime": "image/jpeg", "width": 2000, "height": 1500,
+        "extmetadata": {"LicenseShortName": {"value": "Public domain"}}}]}}}}
+    answers = [busy, busy, ok]
+    monkeypatch.setattr(images.httpx, "get", lambda url, **k: httpx.Response(200, json=answers.pop(0),
+                                                                             request=httpx.Request("GET", url)))
+    monkeypatch.setattr(images.time, "sleep", lambda s: None)
+    assert [c.title for c in images.search_commons("Jikji")] == ["Jikji pages.jpg"]
+
+
+def test_failed_or_empty_searches_are_not_cached(monkeypatch, tmp_path):
+    monkeypatch.setenv("WIKIMEDIA_CONTACT", "test@example.org")
+    images.start_run(tmp_path / "cache.json")
+
+    def always_busy(q):
+        raise images.SearchFailed("Wikimedia search error: cirrussearch-too-busy-error")
+    monkeypatch.setattr(images, "search_commons", always_busy)
+    monkeypatch.setattr(images, "search_openverse", lambda q: [])
+    assert images.search_all("Jikji") == []
+    assert not (tmp_path / "cache.json").exists() or "Jikji" not in (tmp_path / "cache.json").read_text()
