@@ -214,7 +214,7 @@ def images(topic: str):
     total = len(chosen) + len(missing)
     typer.echo(f"Pictures found for {len(chosen)} of {total} scenes.")
     if img.failed_searches():
-        typer.echo(f"{img.failed_searches()} picture searches failed because the picture sites were busy. "
+        typer.echo(f"{img.failed_searches()} picture searches failed (the picture sites were busy or couldn't be reached). "
                    f"Run `hcm images \"{topic}\"` again in a few minutes to fill the gaps "
                    "(searches that worked are saved, so it's quick).")
     if not chosen:
