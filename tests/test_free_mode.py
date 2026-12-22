@@ -223,13 +223,13 @@ def test_missing_scene_images_fall_back(monkeypatch, tmp_path):
     monkeypatch.setattr(images, "search_all", lambda q: hits.get(q, []))
     monkeypatch.setattr(images, "download", lambda a, folder: a)
     monkeypatch.setenv("HCM_LLM", "off")
-    scene = Scene(index=0, narration="n", visual_brief="brief", image_queries=["nothing here"])
+    scene = Scene(index=0, narration="n", visual_brief="Old Mainz", image_queries=["nothing here"])
     got = images.pick_for_scene(scene, "long:0", tmp_path, set(), fallback_queries=["brief", "Mainz"],
-                                context="Gutenberg Mainz")
+                                context="Gutenberg")
     assert got.file_url == "u1" and got.scene_key == "long:0"
     # already used everywhere: reuse rather than return nothing
     again = images.pick_for_scene(scene, "long:1", tmp_path, {"u1"}, fallback_queries=["Mainz"],
-                                  context="Gutenberg Mainz")
+                                  context="Gutenberg")
     assert again.file_url == "u1"
 
 
@@ -565,3 +565,63 @@ def test_detail_crop_renders(tmp_path):
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vf", graph, "-frames:v", "1",
                     str(tmp_path / "o.png")], check=True)
     assert Image.open(tmp_path / "o.png").size == (3840, 2160)
+
+
+# The pictures from the Gutenberg run on the PC at c5aa45e, with the lines they were shown on.
+GUTENBERG_CTX = "Gutenberg's printing press Johannes Gutenberg Johann Fust Peter Schöffer"
+GUTENBERG_HOME = ("Gutenberg's printing press In Mainz in the mid-1400s, Johannes Gutenberg combined cast metal type "
+                  "and a screw press. Within decades presses spread across Europe.")
+
+
+def _gutenberg_scene(set_name, i):
+    from hcm.models import Script
+    s = Script.model_validate_json((Path(images.__file__).parent / "samples" / "gutenberg.script.json").read_text("utf-8"))
+    return (s.scenes if set_name == "long" else s.reels[0].scenes)[i]
+
+
+def test_pc_run_mismatches_are_rejected_and_good_pictures_kept():
+    def why(set_name, i, title, kw):
+        return images.why_not(_gutenberg_scene(set_name, i), _asset("u", title, kw), GUTENBERG_CTX, GUTENBERG_HOME)
+    # the Jikji is kept in Paris: naming France as well as Korea must not count against it
+    assert why("long", 2, "Jikji pages.jpg", "Jikji Korean book printed with movable metal type 1377, "
+               "Bibliothèque nationale de France, Paris") == ""
+    # a European press for a line about Korean type
+    assert why("long", 2, "Printing machine of Johanes Gutenbrg1.jpg", "printing press movable type museum")
+    # a monument relief that only shares Gutenberg's name, for "finished his famous Bible"
+    assert why("reel0", 1, "The printing press bringing freedom and European civilization to Africa.jpg",
+               "Gutenberg monument relief Mainz printing press Africa")
+    # maps that share only "map", "world" or "Europe" for lines about the spread of printing
+    assert why("long", 6, "Isotherms and volcanoes.jpg", "world map isotherms volcanoes Europe")
+    assert why("reel0", 3, "World map 1570.jpg", "world map Ortelius Europe")
+    assert why("reel0", 3, "Spread of printing in Europe 1500.png", "map spread of printing incunabula Europe") == ""
+    # a Bible's inside cover for a line about metal type
+    assert why("long", 7, "Gutenberg Bible WDL7782.jpg", "Gutenberg Bible World Digital Library binding")
+    assert why("long", 7, "Metal type sorts.jpg", "movable metal type letters sorts printing") == ""
+    # good matches from the same run stay
+    assert why("long", 1, "Johannes Gutenberg engraving.jpg", "Johannes Gutenberg portrait engraving") == ""
+    assert why("long", 4, "Gutenberg Bible Genesis.jpg", "Gutenberg Bible Latin page Genesis") == ""
+    assert why("long", 5, "Mainz Nuremberg Chronicle.jpg", "Mainz woodcut Nuremberg Chronicle 1493") == ""
+
+
+@pytest.mark.parametrize("topic,home,brief,queries,narration,good,bad", [
+    ("Genghis Khan", "The Mongol Empire under Genghis Khan conquered Central Asia and northern China.",
+     "Mongol horse archers", ["Mongol horse archers"], "His riders could shoot while galloping.",
+     ("Mongol mounted archer.jpg", "Mongol horse archer miniature Rashid al-Din"),
+     ("Genghis Khan statue.jpg", "Genghis Khan equestrian statue Tsonjin Boldog 2008 tourists")),
+    ("Roman legions", "The Roman army of the Republic and Empire in Italy and the provinces.",
+     "Legionaries in testudo formation", ["Roman testudo", "legionaries formation"],
+     "Locked shields made the testudo almost arrow-proof.",
+     ("Testudo Trajan's Column.jpg", "Roman legionaries testudo formation relief Trajan's Column"),
+     ("Roman soldier reenactment.jpg", "Roman legion reenactment festival event 2015")),
+    ("The Great Wall", "The Ming dynasty rebuilt the Great Wall of China.",
+     "Ming soldiers on the wall", ["Ming dynasty soldiers Great Wall"],
+     "Ming garrisons lived on the wall for years.",
+     ("Ming soldiers.jpg", "Ming dynasty soldiers painting Great Wall garrison China"),
+     ("Hadrian's Wall.jpg", "Hadrian's Wall England Roman frontier")),
+])
+def test_relevance_rules_on_other_topics(topic, home, brief, queries, narration, good, bad):
+    from hcm.models import Scene
+    scene = Scene(index=0, narration=narration, visual_brief=brief, image_queries=queries)
+    g, b = _asset("g", *good), _asset("b", *bad)
+    assert images.why_not(scene, g, topic, home) == "" and not images.unsuitable(g, None)
+    assert images.why_not(scene, b, topic, home) or images.unsuitable(b, None)
