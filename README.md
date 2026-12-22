@@ -129,6 +129,13 @@ slightly longer beat before a new chapter (`chapter_gap_s`). Each picture is cut
 Listen to one scene quickly with `hcm voice "<topic>"` and open `projects/<slug>/audio/long_000.mp3`.
 For an even more lifelike or cloned voice, ElevenLabs is the paid upgrade.
 
+## Pictures
+
+- Wikimedia Commons is searched first (add your email to `WIKIMEDIA_CONTACT`). Openverse is only asked when Commons finds too few, and only museum and library sources: Flickr and stock-photo sites are left out because they bring modern photos of real people.
+- Photos of modern events, pictures tagged "living people", and photos taken long after the story's last date are skipped, unless they show a historical object (a museum piece, a manuscript, a building).
+- Each picture is used once per video. The same picture under a different link or file name counts as used. A picture is reused only when nothing new can be found.
+- If a site is rate-limiting, it is skipped for the rest of the run instead of waiting. Searches are saved in `projects/<topic>/work/search_cache.json`, so running `hcm images` again is quick. Delete that file to search fresh.
+
 ## Windows notes
 
 - Install ffmpeg with `winget install ffmpeg` (or `choco install ffmpeg`), then open a new terminal.

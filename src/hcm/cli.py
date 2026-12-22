@@ -185,9 +185,12 @@ def images(topic: str):
                    "pictures) is skipped; Wikimedia blocks tools that don't give a contact. Add your email there "
                    "for much better pictures. Using Openverse only for now.")
     context = p.topic
+    era = None
     if (p.path / "research.json").exists():
         r = p.read("research.json", Research)
         context += " " + " ".join(r.key_figures)
+        era = img.era_end(r.timeline)  # pictures taken long after this are modern photos, not history
+    img.start_run(p.path / "work" / "search_cache.json")
     used: set[str] = set()
     chosen: list[ImageAsset] = []
     missing: list[str] = []
@@ -195,7 +198,8 @@ def images(topic: str):
         for sc in scenes:
             key = f"{set_name}:{sc.index}"
             fallbacks = [sc.visual_brief, f"{p.topic} {sc.on_screen_text or ''}".strip(), p.topic]
-            asset = img.pick_for_scene(sc, key, p.path / "images", used, fallback_queries=fallbacks, context=context)
+            asset = img.pick_for_scene(sc, key, p.path / "images", used, fallback_queries=fallbacks, context=context,
+                                       era=era)
             if asset:
                 chosen.append(asset)
                 typer.echo(f"{key}: {asset.title} ({asset.license}, score {asset.score})")

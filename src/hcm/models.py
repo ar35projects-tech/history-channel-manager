@@ -90,6 +90,8 @@ class ImageAsset(BaseModel):
     keywords: str = ""  # description, categories, tags: used for free-mode matching
     width: int = 0
     height: int = 0
+    year: int | None = None  # when the picture was made or photographed, if known
+    content_hash: str = ""  # sha1 of the downloaded file, to catch the same picture under different links
 
 
 class PublishResult(BaseModel):

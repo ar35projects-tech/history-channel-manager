@@ -50,7 +50,7 @@ def test_heuristic_rank_prefers_matching_title():
 def test_openverse_parsing(monkeypatch):
     payload = {"results": [
         {"title": "Map of Mainz", "url": "https://x/1.jpg", "foreign_landing_url": "https://src/1", "creator": "A",
-         "license": "by-sa", "license_version": "4.0", "width": 2000, "height": 1500, "source": "flickr",
+         "license": "by-sa", "license_version": "4.0", "width": 2000, "height": 1500, "source": "smithsonian",
          "thumbnail": "https://x/1t.jpg"},
         {"title": "Tiny", "url": "https://x/2.jpg", "license": "cc0", "width": 300},
         {"title": "NC", "url": "https://x/3.jpg", "license": "by-nc", "width": 3000},
@@ -58,7 +58,7 @@ def test_openverse_parsing(monkeypatch):
     monkeypatch.setattr(images.httpx, "get", lambda *a, **k: httpx.Response(200, json=payload, request=httpx.Request("GET", "https://x")))
     found = images.search_openverse("mainz")
     assert [f.title for f in found] == ["Map of Mainz"]
-    assert found[0].license == "CC BY-SA 4.0" and "flickr" in found[0].attribution
+    assert found[0].license == "CC BY-SA 4.0" and "smithsonian" in found[0].attribution
 
 
 def test_thumbnail(tmp_path):
@@ -250,6 +250,7 @@ def test_download_suffix_ignores_query_string(monkeypatch, tmp_path):
     class FakeStream:
         def __enter__(self): return self
         def __exit__(self, *a): return False
+        status_code = 200
         def raise_for_status(self): pass
         def iter_bytes(self): yield buf.getvalue()
 
@@ -264,6 +265,7 @@ def test_download_rejects_non_image(monkeypatch, tmp_path):
     class FakeStream:
         def __enter__(self): return self
         def __exit__(self, *a): return False
+        status_code = 200
         def raise_for_status(self): pass
         def iter_bytes(self): yield b"<html>Forbidden</html>"
 
@@ -327,3 +329,127 @@ def test_no_picture_shown_twice_in_a_row(tmp_path, fake_clipboard):
     shots = _shots(p, s, "long", (1920, 1080))
     seq = [sh.image.name for sh in shots]
     assert all(a != b for a, b in zip(seq, seq[1:])), seq
+
+
+@pytest.fixture(autouse=True)
+def _fresh_image_run():
+    images.start_run()  # no disabled sites or cached searches carried between tests
+    yield
+    images.start_run()
+
+
+def _asset(url, title, keywords="", year=None, **k):
+    return ImageAsset(scene_key="", title=title, page_url="", file_url=url, license="Public domain",
+                      author="a", attribution="", keywords=keywords, year=year, **k)
+
+
+def test_modern_event_photos_and_living_people_are_rejected():
+    event = _asset("f1", "Two women at sponsored event", "Mainz festival sponsored event visitors")
+    living = _asset("f2", "Portrait.jpg", "Category:Living people Category:People of Mainz")
+    late = _asset("f3", "Mainz street.jpg", "Mainz street Gutenberg", year=2016)
+    bible = _asset("f4", "Gutenberg Bible at the museum.jpg", "Gutenberg Bible museum Mainz", year=2016)
+    woodcut = _asset("f5", "Printing workshop woodcut 1568.jpg", "woodcut printing press", year=1568)
+    assert images.unsuitable(event, 1468) and images.unsuitable(living, 1468)
+    assert images.unsuitable(late, 1468)                  # 2016 street photo for a story ending in 1468
+    assert not images.unsuitable(bible, 1468)             # modern photo OF a historical object is fine
+    assert not images.unsuitable(woodcut, 1468)
+    assert images.era_end(["1439 - first press", "1455 - Bible finished", "1468 - Gutenberg dies"]) == 1468
+
+
+def test_pick_skips_modern_photo_even_if_it_ranks_first(monkeypatch, tmp_path):
+    from hcm.models import Scene
+    event = _asset("f1", "Gutenberg Mainz event.jpg", "Gutenberg Mainz sponsored event festival")
+    print_ = _asset("p1", "Gutenberg workshop engraving.jpg", "Gutenberg Mainz engraving workshop")
+    monkeypatch.setattr(images, "search_all", lambda q: [event, print_])
+    monkeypatch.setattr(images, "download", lambda a, folder: a)
+    monkeypatch.setenv("HCM_LLM", "off")
+    scene = Scene(index=0, narration="n", visual_brief="Gutenberg in Mainz", image_queries=["Gutenberg Mainz"])
+    assert images.pick_for_scene(scene, "long:0", tmp_path, set(), era=1468).file_url == "p1"
+
+
+def test_fallback_queries_tried_before_reusing(monkeypatch, tmp_path):
+    """The old code reused the scene's own result before even trying the broader searches."""
+    from hcm.models import Scene
+    hits = {"manuscript": [_asset("m1", "Illuminated manuscript.jpg", "illuminated manuscript")],
+            "brief": [_asset("m2", "Scriptorium miniature.jpg", "scriptorium miniature")]}
+    monkeypatch.setattr(images, "search_all", lambda q: hits.get(q, []))
+    monkeypatch.setattr(images, "download", lambda a, folder: a)
+    monkeypatch.setenv("HCM_LLM", "off")
+    scene = Scene(index=1, narration="n", visual_brief="brief", image_queries=["manuscript"])
+    used = {"m1"}
+    assert images.pick_for_scene(scene, "long:1", tmp_path, used, fallback_queries=["brief"]).file_url == "m2"
+
+
+def test_same_picture_under_another_link_counts_as_used(monkeypatch, tmp_path):
+    from hcm.models import Scene
+    big = _asset("https://a/Manuscript_page.jpg", "File:Manuscript page.jpg")
+    thumb = _asset("https://b/2560px-Manuscript_page.jpg", "File:Manuscript page.jpg")
+    other = _asset("https://c/Scribe.jpg", "File:Scribe at desk.jpg")
+    monkeypatch.setattr(images, "download", lambda a, folder: a)
+    monkeypatch.setenv("HCM_LLM", "off")
+    scene = Scene(index=0, narration="n", visual_brief="b", image_queries=["q"])
+    used: set[str] = set()
+    monkeypatch.setattr(images, "search_all", lambda q: [big])
+    images.pick_for_scene(scene, "long:0", tmp_path, used)
+    monkeypatch.setattr(images, "search_all", lambda q: [thumb, other])
+    assert images.pick_for_scene(scene, "long:1", tmp_path, used).file_url == "https://c/Scribe.jpg"
+
+
+def test_identical_file_bytes_count_as_used(monkeypatch, tmp_path):
+    from hcm.models import Scene
+
+    def fake_download(a, folder):
+        a.content_hash = "same"  # both links serve the very same file
+        return a
+    monkeypatch.setattr(images, "download", fake_download)
+    monkeypatch.setenv("HCM_LLM", "off")
+    scene = Scene(index=0, narration="n", visual_brief="b", image_queries=["q"])
+    used: set[str] = set()
+    monkeypatch.setattr(images, "search_all", lambda q: [_asset("u1", "One.jpg")])
+    images.pick_for_scene(scene, "long:0", tmp_path, used)
+    monkeypatch.setattr(images, "search_all", lambda q: [_asset("u2", "Two.jpg"), _asset("u3", "Three.jpg")])
+    calls = []
+    monkeypatch.setattr(images, "download", lambda a, folder: calls.append(a.file_url) or
+                        a.model_copy(update={"content_hash": "same" if a.file_url == "u2" else "new"}))
+    assert images.pick_for_scene(scene, "long:1", tmp_path, used).file_url in {"u2", "u3"}
+    got = [c for c in calls]
+    assert got[-1] == "u3" or "u2" not in got
+
+
+def test_busy_site_is_switched_off_instead_of_waiting(monkeypatch):
+    calls = []
+
+    def fake_get(url, **k):
+        calls.append(url)
+        return httpx.Response(429, headers={"Retry-After": "120"}, request=httpx.Request("GET", url))
+    monkeypatch.setattr(images.httpx, "get", fake_get)
+    monkeypatch.setattr(images.time, "sleep", lambda s: pytest.fail("should not wait 2 minutes"))
+    with pytest.raises(images.SourceDown):
+        images._get("https://api.openverse.org/v1/images/")
+    with pytest.raises(images.SourceDown):
+        images._get("https://api.openverse.org/v1/images/")
+    assert len(calls) == 1  # second call never hit the network
+
+
+def test_openverse_only_when_commons_is_short_and_results_cached(monkeypatch, tmp_path):
+    monkeypatch.setenv("WIKIMEDIA_CONTACT", "test@example.org")
+    calls = []
+    many = [_asset(f"c{i}", f"Pic {i}.jpg") for i in range(8)]
+    monkeypatch.setattr(images, "search_commons", lambda q: calls.append("commons") or many)
+    monkeypatch.setattr(images, "search_openverse", lambda q: calls.append("openverse") or [])
+    images.start_run(tmp_path / "cache.json")
+    assert len(images.search_all("Gutenberg")) == 8 and calls == ["commons"]
+    images.start_run(tmp_path / "cache.json")      # a re-run loads the cache from disk
+    assert len(images.search_all("Gutenberg")) == 8 and calls == ["commons"]
+
+
+def test_openverse_drops_flickr_results(monkeypatch):
+    def fake_get(url, params=None, **k):
+        return httpx.Response(200, request=httpx.Request("GET", url), json={"results": [
+            {"width": 2000, "height": 1500, "license": "by", "license_version": "2.0", "source": "flickr",
+             "title": "Event", "url": "https://live.staticflickr.com/x.jpg", "tags": []},
+            {"width": 2000, "height": 1500, "license": "cc0", "source": "smithsonian",
+             "title": "Woodcut", "url": "https://ids.si.edu/x.jpg", "tags": []}]})
+    monkeypatch.setattr(images.httpx, "get", fake_get)
+    got = images.search_openverse("Gutenberg")
+    assert [g.title for g in got] == ["Woodcut"]
