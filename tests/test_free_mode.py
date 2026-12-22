@@ -224,10 +224,12 @@ def test_missing_scene_images_fall_back(monkeypatch, tmp_path):
     monkeypatch.setattr(images, "download", lambda a, folder: a)
     monkeypatch.setenv("HCM_LLM", "off")
     scene = Scene(index=0, narration="n", visual_brief="brief", image_queries=["nothing here"])
-    got = images.pick_for_scene(scene, "long:0", tmp_path, set(), fallback_queries=["brief", "Mainz"])
+    got = images.pick_for_scene(scene, "long:0", tmp_path, set(), fallback_queries=["brief", "Mainz"],
+                                context="Gutenberg Mainz")
     assert got.file_url == "u1" and got.scene_key == "long:0"
     # already used everywhere: reuse rather than return nothing
-    again = images.pick_for_scene(scene, "long:1", tmp_path, {"u1"}, fallback_queries=["Mainz"])
+    again = images.pick_for_scene(scene, "long:1", tmp_path, {"u1"}, fallback_queries=["Mainz"],
+                                  context="Gutenberg Mainz")
     assert again.file_url == "u1"
 
 
@@ -245,7 +247,7 @@ def test_keywords_and_region_clash_pick_the_right_picture():
 def test_download_suffix_ignores_query_string(monkeypatch, tmp_path):
     import io
     buf = io.BytesIO()
-    Image.new("RGB", (10, 10)).save(buf, "PNG")
+    Image.effect_noise((64, 64), 80).convert("RGB").save(buf, "PNG")
 
     class FakeStream:
         def __enter__(self): return self
@@ -375,7 +377,7 @@ def test_fallback_queries_tried_before_reusing(monkeypatch, tmp_path):
     monkeypatch.setattr(images, "search_all", lambda q: hits.get(q, []))
     monkeypatch.setattr(images, "download", lambda a, folder: a)
     monkeypatch.setenv("HCM_LLM", "off")
-    scene = Scene(index=1, narration="n", visual_brief="brief", image_queries=["manuscript"])
+    scene = Scene(index=1, narration="n", visual_brief="scriptorium", image_queries=["manuscript"])
     used = {"m1"}
     assert images.pick_for_scene(scene, "long:1", tmp_path, used, fallback_queries=["brief"]).file_url == "m2"
 
@@ -387,7 +389,7 @@ def test_same_picture_under_another_link_counts_as_used(monkeypatch, tmp_path):
     other = _asset("https://c/Scribe.jpg", "File:Scribe at desk.jpg")
     monkeypatch.setattr(images, "download", lambda a, folder: a)
     monkeypatch.setenv("HCM_LLM", "off")
-    scene = Scene(index=0, narration="n", visual_brief="b", image_queries=["q"])
+    scene = Scene(index=0, narration="n", visual_brief="scribe manuscript", image_queries=["q"])
     used: set[str] = set()
     monkeypatch.setattr(images, "search_all", lambda q: [big])
     images.pick_for_scene(scene, "long:0", tmp_path, used)
@@ -403,11 +405,11 @@ def test_identical_file_bytes_count_as_used(monkeypatch, tmp_path):
         return a
     monkeypatch.setattr(images, "download", fake_download)
     monkeypatch.setenv("HCM_LLM", "off")
-    scene = Scene(index=0, narration="n", visual_brief="b", image_queries=["q"])
+    scene = Scene(index=0, narration="n", visual_brief="scribe manuscript", image_queries=["q"])
     used: set[str] = set()
-    monkeypatch.setattr(images, "search_all", lambda q: [_asset("u1", "One.jpg")])
+    monkeypatch.setattr(images, "search_all", lambda q: [_asset("u1", "Manuscript one.jpg")])
     images.pick_for_scene(scene, "long:0", tmp_path, used)
-    monkeypatch.setattr(images, "search_all", lambda q: [_asset("u2", "Two.jpg"), _asset("u3", "Three.jpg")])
+    monkeypatch.setattr(images, "search_all", lambda q: [_asset("u2", "Manuscript two.jpg"), _asset("u3", "Manuscript three.jpg")])
     calls = []
     monkeypatch.setattr(images, "download", lambda a, folder: calls.append(a.file_url) or
                         a.model_copy(update={"content_hash": "same" if a.file_url == "u2" else "new"}))
@@ -453,3 +455,113 @@ def test_openverse_drops_flickr_results(monkeypatch):
     monkeypatch.setattr(images.httpx, "get", fake_get)
     got = images.search_openverse("Gutenberg")
     assert [g.title for g in got] == ["Woodcut"]
+
+
+def _scene(i, narration, brief, queries):
+    from hcm.models import Scene
+    return Scene(index=i, narration=narration, visual_brief=brief, image_queries=queries)
+
+
+def test_weak_matches_and_contradicting_pictures_do_not_fit():
+    ctx = "Gutenberg's printing press Johannes Gutenberg Johann Fust"
+    spread = _scene(6, "His idea spread across Europe.", "map of the spread of printing", ["spread of printing Europe map"])
+    isotherms = _asset("m", "Map of isotherms and volcanoes of Europe.jpg", "isotherms volcanoes Europe map")
+    incunabula = _asset("i", "Spread of printing incunabula map.png", "printing towns incunabula map")
+    assert images.fit(spread, isotherms, ctx) is None              # shares only "map" and "Europe"
+    assert images.fit(spread, incunabula, ctx) > 0
+
+    bible = _scene(4, "Around fourteen fifty-five his workshop finished a Bible in Latin.", "Gutenberg Bible page",
+                   ["Gutenberg Bible page"])
+    jikji = _asset("j", "Jikji.jpg", "Korean Buddhist text printed with movable metal type, before the Gutenberg Bible")
+    cover = _asset("c", "Gutenberg Bible binding.jpg", "Gutenberg Bible front cover binding")
+    page = _asset("p", "Gutenberg Bible Genesis page.jpg", "Gutenberg Bible Latin page Mainz")
+    assert images.fit(bible, jikji, ctx, narration=True) is None   # Korean type over a Latin Bible
+    assert images.fit(bible, cover, ctx) is None                   # plain cover, scene didn't ask for one
+    assert images.fit(bible, page, ctx, narration=True) > 0
+
+
+def test_blank_pages_are_detected(tmp_path):
+    from PIL import ImageDraw
+    blank = tmp_path / "blank.jpg"
+    Image.new("RGB", (800, 1000), (222, 205, 170)).save(blank)
+    page = tmp_path / "page.jpg"
+    im = Image.new("RGB", (800, 1000), (240, 232, 210))
+    d = ImageDraw.Draw(im)
+    for y in range(60, 940, 24):
+        for x in range(60, 740, 14):
+            d.rectangle([x, y, x + 8, y + 12], fill=(30, 25, 20))
+    im.save(page)
+    assert images.looks_blank(blank) and not images.looks_blank(page)
+
+
+def test_low_llm_score_is_no_match(monkeypatch):
+    monkeypatch.setattr(images.httpx, "get", lambda *a, **k: httpx.Response(200, content=b"x", request=httpx.Request("GET", "https://x")))
+    monkeypatch.setattr(images, "structured_messages", lambda content: images._Ranking(
+        best=images._Pick(candidate_number=0, score=2.0, reason="vaguely related"), all_unsuitable=False))
+    scene = _scene(0, "n", "b", ["q"])
+    assert images.rank(scene, [_asset("u", "t.jpg", reason="https://x/t.jpg")]) is None
+
+
+def _project_with_pictures(tmp_path, monkeypatch, pictures):
+    """A project whose images.json holds the given (scene_key, title, keywords) pictures."""
+    from hcm import cli
+    from hcm.models import Script
+    from hcm.project import Project
+    import json
+    monkeypatch.setattr("hcm.project.PROJECTS_DIR", tmp_path)
+    sample = json.loads((Path(cli.__file__).parent / "samples" / "gutenberg.script.json").read_text(encoding="utf-8"))
+    p = Project.create("Gutenberg's printing press")
+    script = Script.model_validate(sample)
+    assets = []
+    for i, (key, title, kw) in enumerate(pictures):
+        f = p.path / "images" / f"{i}.png"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        Image.effect_noise((400, 300), 80).convert("RGB").save(f)
+        assets.append(_asset(f"u{i}", title, kw, local_path=str(f)).model_copy(update={"scene_key": key}))
+    p.save("images.json", assets)
+    return cli, p, script
+
+
+def test_missing_scene_borrows_a_fitting_picture_as_a_close_up(tmp_path, monkeypatch):
+    # long scenes 3 and 4 have no picture of their own (as in the Gutenberg run on the PC)
+    cli, p, script = _project_with_pictures(tmp_path, monkeypatch, [
+        ("long:0", "Walters Gospels.jpg", "medieval manuscript scribe gospel book"),
+        ("long:1", "Johannes Gutenberg portrait.jpg", "Johannes Gutenberg portrait engraving"),
+        ("long:2", "Jikji.jpg", "Korean Buddhist text movable metal type 1377 before the Gutenberg Bible"),
+        ("long:5", "Mainz Nuremberg Chronicle.jpg", "Mainz woodcut Nuremberg Chronicle"),
+        ("long:6", "Incunabula map.png", "spread of printing incunabula Europe map"),
+        ("long:7", "Movable type sorts.jpg", "movable type metal letters printing type sorts"),
+    ])
+    shots = cli._shots(p, script, "long", (1920, 1080))
+    names = [Path(s.image).name for s in shots]
+    jikji = str(p.path / "images" / "2.png")
+    assert str(shots[4].image) != jikji                  # never Korean type over "a Bible in Latin"
+    for i in (3, 4):
+        assert shots[i].image.parent.name == "images"   # a real picture that fits, not a text card
+    for i, s in enumerate(shots):                       # a repeated picture is always a close-up
+        if names.count(Path(s.image).name) > 1 and names.index(Path(s.image).name) < i:
+            assert s.detail > 0
+
+
+def test_reel_never_fills_a_gap_with_an_unrelated_map(tmp_path, monkeypatch):
+    cli, p, script = _project_with_pictures(tmp_path, monkeypatch, [
+        ("reel0:0", "Johannes Gutenberg portrait.jpg", "Johannes Gutenberg portrait engraving"),
+        ("reel0:2", "World map.jpg", "world map 1570 Ortelius"),
+    ])
+    shots = cli._shots(p, script, "reel0", (1080, 1920))
+    world_map = p.path / "images" / "1.png"
+    assert shots[3].image != world_map          # "spread of printing" never gets a picture sharing only "map"
+    assert shots[1].image != world_map and shots[1].detail > 0   # "his famous Bible": portrait close-up
+
+
+@pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="ffmpeg not installed")
+def test_detail_crop_renders(tmp_path):
+    from hcm import render as rnd
+    src = tmp_path / "pic.png"
+    Image.effect_noise((1600, 1000), 80).convert("RGB").save(src)
+    graph, fx, fy, fitted = rnd.framing(src, 3840, 2160, detail=2)
+    assert graph.startswith("crop=") and not fitted
+    import subprocess
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vf", graph, "-frames:v", "1",
+                    str(tmp_path / "o.png")], check=True)
+    assert Image.open(tmp_path / "o.png").size == (3840, 2160)
