@@ -34,6 +34,7 @@ WRONG = {
           "wdl7782"],                      # a Bible's inside cover (c5aa45e, long:7; f29561b, long:0)
     "long:2": ["printing machine of johanes"],  # European press over a line about Korean type (c5aa45e)
     "long:4": ["jikji"],                   # Korean type over "a Bible in Latin" (0ecfb59)
+    "long:5": ["hatto"],                   # an archbishop over "his financier, Johann Fust, sued him" (b8df102)
     "reel0:1": ["map"],                    # world map over "finished his famous Bible" (0ecfb59, f29561b)
     "reel0:3": ["map of europe", "europe in 1923", "satellite", "blank map"],  # modern maps for the year 1500
 }

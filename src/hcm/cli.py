@@ -213,6 +213,10 @@ def images(topic: str):
     (p.path / "work" / "picture_log.json").write_text(json.dumps(log, indent=1, ensure_ascii=False), encoding="utf-8")
     total = len(chosen) + len(missing)
     typer.echo(f"Pictures found for {len(chosen)} of {total} scenes.")
+    if img.failed_searches():
+        typer.echo(f"{img.failed_searches()} picture searches failed because the picture sites were busy. "
+                   f"Run `hcm images \"{topic}\"` again in a few minutes to fill the gaps "
+                   "(searches that worked are saved, so it's quick).")
     if not chosen:
         typer.echo("No pictures at all: this usually means the image sites couldn't be reached. "
                    "Check your internet connection or firewall, then run `hcm images` again.")
