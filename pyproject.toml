@@ -20,6 +20,7 @@ dependencies = [
 dev = ["pytest>=8", "soundfile>=0.12", "numpy"]
 free = [
   "kokoro>=0.9.4", "soundfile>=0.12", "piper-tts>=1.9",  # offline narrator voices, no account needed
+  "torch<2.16",  # 2.16 removed torch.jit.script, which Kokoro's text reader (curated-transformers) needs
   "opencv-python-headless>=4.9,<5",  # face-aware framing (OpenCV 5 dropped the bundled face detector)
 ]
 
